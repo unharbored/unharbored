@@ -12,6 +12,7 @@ use App\Lib\Containers\ContainerApps;
 use App\Lib\Git\GitRepo;
 use App\Lib\Operations\Present;
 use App\Lib\Providers\Incus\Ingress;
+use App\Lib\Servers\FreebsdStack;
 use App\Lib\Servers\ServerArchiving;
 use App\Lib\Servers\ServerStack;
 use App\Lib\Vault\Vault;
@@ -115,7 +116,13 @@ final class Sites
             metadata: ['domain' => $domain, 'repository' => $repository, 'branch' => $branch],
         );
 
-        return $this->find($nodeId, $name);
+        $site = $this->find($nodeId, $name);
+        // A FreeBSD server runs static sites only, so that is what a site made on it is.
+        if (FreebsdStack::is($nodeId)) {
+            return $this->setRuntime($site, 'static');
+        }
+
+        return $site;
     }
 
     /**
