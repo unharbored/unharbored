@@ -13,6 +13,7 @@ use App\Lib\Containers\ContainerApps;
 use App\Lib\Gateway\GatewayClient;
 use App\Lib\GitHub\GitHubApp;
 use App\Lib\Providers\Incus\Ingress;
+use App\Lib\Servers\FreebsdStack;
 use App\Lib\Servers\ServerStack;
 use App\Lib\Services\Services;
 use App\Lib\Templates\Definition;
@@ -396,6 +397,10 @@ final class Deployer
     {
         $programs = $this->programs($site);
         $conf = "/etc/supervisor/conf.d/cm-{$site->name}.conf";
+        // A FreeBSD server has no supervisor, and runs static sites with no programs.
+        if ($programs === [] && FreebsdStack::is($site->node_id)) {
+            return ['name' => "programs-{$site->name}", 'steps' => []];
+        }
         $steps = [];
         if ($programs !== []) {
             // Supervisor opens these logs as root, so the folder is root's alone:
