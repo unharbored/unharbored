@@ -550,3 +550,56 @@ func TestRecipeConvergesThenReportsNoDrift(t *testing.T) {
 		t.Errorf("second run Changed = %d, want 0; recipe is not idempotent", second.Changed)
 	}
 }
+
+func TestFreeBSDPackageUsesPkg(t *testing.T) {
+	fr := &fakeRunner{results: map[string]fakeResult{"pkg info -e nginx": {code: 1}}}
+	step := &StepPackage{StepID: "p", Name: "nginx", Runner: fr, OS: "freebsd"}
+
+	action, err := step.Apply(context.Background())
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if action != ActionCreate || !fr.called("pkg install -y nginx") {
+		t.Errorf("Apply = %v, calls = %v; want create through pkg", action, fr.calls)
+	}
+	if fr.called("apt-get install -y --no-install-recommends nginx") {
+		t.Error("apt-get ran on FreeBSD")
+	}
+
+	installed := &fakeRunner{results: map[string]fakeResult{"pkg info -e nginx": {code: 0}}}
+	step = &StepPackage{StepID: "p", Name: "nginx", Runner: installed, OS: "freebsd"}
+	if action, err := step.Apply(context.Background()); err != nil || action != ActionNoop {
+		t.Errorf("an installed package: %v, %v; want noop", action, err)
+	}
+}
+
+func TestFreeBSDServiceUsesRcd(t *testing.T) {
+	// Stopped now: running means enable at boot, then start.
+	fr := &fakeRunner{results: map[string]fakeResult{"service nginx onestatus": {code: 1}}}
+	step := &StepService{StepID: "s", Unit: "nginx", State: ServiceRunning, Runner: fr, OS: "freebsd"}
+	if action, err := step.Apply(context.Background()); err != nil || action != ActionUpdate {
+		t.Fatalf("Apply = %v, %v; want update", action, err)
+	}
+	if !fr.called("service nginx enable") || !fr.called("service nginx onestart") {
+		t.Errorf("calls = %v; want enable then onestart", fr.calls)
+	}
+
+	// Already running: nothing is done.
+	fr = &fakeRunner{results: map[string]fakeResult{"service nginx onestatus": {code: 0}}}
+	step = &StepService{StepID: "s", Unit: "nginx", State: ServiceRunning, Runner: fr, OS: "freebsd"}
+	if action, err := step.Apply(context.Background()); err != nil || action != ActionNoop {
+		t.Errorf("a running service: %v, %v; want noop", action, err)
+	}
+
+	// Stopped means stopped now and not started at boot; reloaded always reloads.
+	fr = &fakeRunner{results: map[string]fakeResult{"service nginx onestatus": {code: 0}}}
+	step = &StepService{StepID: "s", Unit: "nginx", State: ServiceStopped, Runner: fr, OS: "freebsd"}
+	if _, err := step.Apply(context.Background()); err != nil || !fr.called("service nginx onestop") || !fr.called("service nginx disable") {
+		t.Errorf("stop: err=%v calls=%v", err, fr.calls)
+	}
+	fr = &fakeRunner{}
+	step = &StepService{StepID: "s", Unit: "nginx", State: ServiceReloaded, Runner: fr, OS: "freebsd"}
+	if _, err := step.Apply(context.Background()); err != nil || !fr.called("service nginx onereload") {
+		t.Errorf("reload: err=%v calls=%v", err, fr.calls)
+	}
+}

@@ -36,7 +36,7 @@ final class ServerInstall
      * @param  array<string, mixed>  $meta  what the operation that follows the install is for, when it is not the web stack (a database server)
      * @return array{command: string, operation: int, expires_at: string}
      */
-    public function issue(string $organizationId, string $name, string $baseUrl, string $actor, array $meta = []): array
+    public function issue(string $organizationId, string $name, string $baseUrl, string $actor, array $meta = [], string $os = 'linux'): array
     {
         if (! preg_match('/^[a-z0-9][a-z0-9-]{0,30}$/', $name)) {
             throw new InvalidArgumentException('Name a server with lowercase letters, digits and dashes.');
@@ -64,7 +64,10 @@ final class ServerInstall
             resourceType: 'node', resourceId: $nodeId, metadata: ['expires_at' => $expires->toIso8601String()]);
 
         return [
-            'command' => sprintf('curl -fsSL %s/install/%s | sudo bash', rtrim($baseUrl, '/'), $secret),
+            // FreeBSD has neither curl nor sudo nor bash by default: fetch and sh, run as root.
+            'command' => $os === 'freebsd'
+                ? sprintf("fetch -qo - '%s/install/%s?os=freebsd' | sh", rtrim($baseUrl, '/'), $secret)
+                : sprintf('curl -fsSL %s/install/%s | sudo bash', rtrim($baseUrl, '/'), $secret),
             'operation' => $operation,
             'expires_at' => $expires->toIso8601String(),
         ];
@@ -74,7 +77,7 @@ final class ServerInstall
      * The install script for a link, once. Null for a link that is unknown,
      * expired or already used, which the route answers identically.
      */
-    public function script(string $secret, string $fetchedBy): ?string
+    public function script(string $secret, string $fetchedBy, string $os = 'linux'): ?string
     {
         if (! preg_match('/^[0-9a-f]{48}$/', $secret)) {
             return null;
@@ -97,6 +100,8 @@ final class ServerInstall
         $this->audit->record($install->organization_id, Actor::system('control-plane'), 'server.install_script_fetched',
             resourceType: 'node', resourceId: $install->node_id, ipAddress: $fetchedBy);
 
-        return $this->cloudInit->installScript($install->node_id, $token, $ca);
+        return $os === 'freebsd'
+            ? $this->cloudInit->installScriptFreebsd($install->node_id, $token, $ca)
+            : $this->cloudInit->installScript($install->node_id, $token, $ca);
     }
 }

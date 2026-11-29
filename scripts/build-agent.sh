@@ -19,7 +19,7 @@ version="${AGENT_VERSION:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}
 
 echo "building agent $version"
 
-for platform in linux-amd64 linux-arm64; do
+for platform in linux-amd64 linux-arm64 freebsd-amd64 freebsd-arm64; do
   goos="${platform%%-*}"
   goarch="${platform##*-}"
 

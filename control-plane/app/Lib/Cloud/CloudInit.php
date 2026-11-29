@@ -178,6 +178,137 @@ SH);
     }
 
     /**
+     * The FreeBSD form of installScript(): plain sh, since FreeBSD has neither bash nor curl by default; fetch(1)
+     * downloads, sha256(1) checks, and the agent runs as an rc.d service kept alive by daemon(8). The same checks and
+     * the same clean-up of a run that stopped part way.
+     */
+    public function installScriptFreebsd(
+        string $nodeId,
+        #[SensitiveParameter] string $enrollmentToken,
+        string $caCertificatePem,
+    ): string {
+        if (! preg_match('/^[A-Za-z0-9_-]+$/', $enrollmentToken) || ! preg_match('/^[a-z0-9.-]+$/', $nodeId)) {
+            throw new \InvalidArgumentException('Refusing to embed an unexpected token or node id in a shell script.');
+        }
+
+        $base = rtrim($this->baseUrl, '/');
+
+        return $this->unix(strtr(<<<'SH'
+#!/bin/sh
+# Unharbored agent installer for FreeBSD, for {{NODE}}. Generated for one use; the
+# enrollment token inside is single use and expires within the hour.
+set -eu
+
+say() { printf '==> %s\n' "$*"; }
+die() { printf '!! %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "Run this as root."
+[ "$(uname -s)" = FreeBSD ] || die "This installer is for FreeBSD; this server runs $(uname -s)."
+case "$(uname -r)" in
+  14.*|15.*) ;;
+  *) [ "${CM_ANY_OS:-0}" = 1 ] || die "This server runs FreeBSD $(uname -r). The stack is built for FreeBSD 14 and 15 (set CM_ANY_OS=1 to try anyway)." ;;
+esac
+STATE=/var/lib/cloud-manager
+BIN=/usr/local/bin/cloud-manager-agent
+RC=/usr/local/etc/rc.d/cloud_manager_agent
+
+# Everything this script puts on the server, removed: the service, the program, and the state directory with the
+# organisation CA, the single-use token and any half-written identity.
+wipe_agent() {
+  service cloud_manager_agent onestop >/dev/null 2>&1 || true
+  sysrc -x cloud_manager_agent_enable >/dev/null 2>&1 || true
+  rm -f "$RC" "$BIN" "$BIN.new"
+  rm -rf "${STATE:?}"
+}
+
+if [ -e "$STATE/node.json" ]; then
+  [ "${CM_REENROLL:-0}" = 1 ] \
+    || die "This server is already enrolled with cloud-manager. To enrol it again, remove it in the console first, then run this with CM_REENROLL=1."
+  say "Removing the earlier enrolment (CM_REENROLL=1)"
+  wipe_agent
+elif [ -e "$STATE" ] || [ -e "$RC" ] || [ -e "$BIN" ] || [ -e "$BIN.new" ]; then
+  say "Cleaning up an earlier run that did not finish"
+  wipe_agent
+fi
+
+started=0
+trap 'rc=$?; if [ "$rc" != 0 ] && [ "$started" != 1 ]; then say "Stopped before it finished: removing what was written, so running it again starts clean"; wipe_agent; fi' EXIT
+
+case "$(uname -m)" in
+  amd64)  platform=freebsd-amd64; sha={{SHA_AMD64}} ;;
+  arm64)  platform=freebsd-arm64; sha={{SHA_ARM64}} ;;
+  *) die "Unsupported architecture $(uname -m)." ;;
+esac
+
+say "Writing the organisation CA and enrollment token"
+install -d -m 0700 /var/lib/cloud-manager
+cat > /var/lib/cloud-manager/ca.crt <<'CA'
+{{CA}}
+CA
+chmod 0644 /var/lib/cloud-manager/ca.crt
+umask 077
+printf '%s' '{{TOKEN}}' > /var/lib/cloud-manager/enroll.token
+umask 022
+
+say "Downloading the agent ($platform) and checking it"
+fetch -q --retry --ca-cert=/var/lib/cloud-manager/ca.crt -o /usr/local/bin/cloud-manager-agent.new "{{BASE}}/api/agent/$platform"
+[ "$(sha256 -q /usr/local/bin/cloud-manager-agent.new)" = "$sha" ] || die "The agent failed its checksum; nothing was installed."
+chmod 0755 /usr/local/bin/cloud-manager-agent.new
+mv -f /usr/local/bin/cloud-manager-agent.new /usr/local/bin/cloud-manager-agent
+
+if [ "${CM_NO_SERVICE:-0}" = 1 ]; then
+  say "Enrolling without installing the service (CM_NO_SERVICE=1)"
+  /usr/local/bin/cloud-manager-agent -state-dir /var/lib/cloud-manager -sites-root /home/deploy \
+    -enroll-url {{BASE}}/api/enroll -server-name {{SERVER}} \
+    -ca-file /var/lib/cloud-manager/ca.crt -token-file /var/lib/cloud-manager/enroll.token -enroll-only
+  exit 0
+fi
+
+say "Installing the agent service"
+cat > /usr/local/etc/rc.d/cloud_manager_agent <<'RCD'
+#!/bin/sh
+#
+# PROVIDE: cloud_manager_agent
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=cloud_manager_agent
+rcvar=cloud_manager_agent_enable
+desc="Unharbored agent"
+
+load_rc_config $name
+: ${cloud_manager_agent_enable:=NO}
+
+pidfile=/var/run/${name}.pid
+command=/usr/sbin/daemon
+# daemon(8) keeps the agent running: -r starts it again five seconds after it exits.
+command_args="-r -R 5 -P ${pidfile} -o /var/log/cloud-manager-agent.log /usr/local/bin/cloud-manager-agent \
+  -state-dir /var/lib/cloud-manager -sites-root /home/deploy \
+  -enroll-url {{BASE}}/api/enroll -server-name {{SERVER}} \
+  -ca-file /var/lib/cloud-manager/ca.crt -token-file /var/lib/cloud-manager/enroll.token"
+
+run_rc_command "$1"
+RCD
+chmod 0755 /usr/local/etc/rc.d/cloud_manager_agent
+started=1
+sysrc cloud_manager_agent_enable=YES >/dev/null
+service cloud_manager_agent start >/dev/null
+
+say "Done. {{NODE}} will appear in the console once the agent connects."
+SH, [
+            '{{NODE}}' => $nodeId,
+            '{{SHA_AMD64}}' => $this->release->sha256('freebsd-amd64'),
+            '{{SHA_ARM64}}' => $this->release->sha256('freebsd-arm64'),
+            '{{CA}}' => trim($caCertificatePem),
+            '{{TOKEN}}' => $enrollmentToken,
+            '{{BASE}}' => $base,
+            '{{SERVER}}' => $this->serverName,
+        ]));
+    }
+
+    /**
      * @return string YAML suitable for a Droplet's user_data field.
      */
     public function build(

@@ -101,10 +101,16 @@ func collectSample(proc string, mounts []string) protocol.MetricSample {
 		if s.Disks == nil {
 			s.Disks = map[string]protocol.DiskUsage{}
 		}
+		// The field types differ between systems (FreeBSD's Bavail is signed and can go
+		// negative once root's reserve is used), so each is converted before it is used.
 		bs := uint64(st.Bsize)
 		// Bavail, not Bfree: what an unprivileged process can still write,
 		// which is what runs out first for PHP and the database.
-		s.Disks[m] = protocol.DiskUsage{Total: st.Blocks * bs, Free: st.Bavail * bs}
+		avail := int64(st.Bavail)
+		if avail < 0 {
+			avail = 0
+		}
+		s.Disks[m] = protocol.DiskUsage{Total: uint64(st.Blocks) * bs, Free: uint64(avail) * bs}
 	}
 
 	return s

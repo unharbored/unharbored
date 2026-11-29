@@ -206,7 +206,7 @@ Route::get('/incus-host.sh', fn () => response(file_get_contents(resource_path('
 // console gives out. Public, since the server running it has no session; the
 // 48-hex secret in the URL is the credential, used once, for 15 minutes.
 Route::get('/install/{secret}', function (string $secret, \Illuminate\Http\Request $request, \App\Lib\Servers\ServerInstall $install) {
-    $script = $install->script($secret, (string) $request->ip());
+    $script = $install->script($secret, (string) $request->ip(), $request->query('os') === 'freebsd' ? 'freebsd' : 'linux');
 
     return $script === null
         ? response("This install link has expired or was already used. Add the server again in the console for a new one.\n", 410, ['Content-Type' => 'text/plain'])

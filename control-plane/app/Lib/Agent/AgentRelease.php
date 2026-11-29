@@ -20,7 +20,7 @@ final class AgentRelease
      * arrives in a URL from an unauthenticated caller, and anything not on
      * this list must not reach the filesystem.
      */
-    public const PLATFORMS = ['linux-amd64', 'linux-arm64'];
+    public const PLATFORMS = ['linux-amd64', 'linux-arm64', 'freebsd-amd64', 'freebsd-arm64'];
 
     /** @var array<string, string> */
     private array $checksums = [];

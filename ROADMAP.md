@@ -621,6 +621,8 @@ and none of that has been exercised live.
 
 ## Phase 7j: Application addresses and your own subdomain zone — **planned, not needed yet**
 
+Spec: [docs/specs/app-addresses.md](docs/specs/app-addresses.md) (draft, two options: explain DNS well, or generated names under a shared domain; supersedes the plan below).
+
 Every application needs a URL before it has a domain, and a production team
 wants random names under its own domain without anyone adding DNS by hand.
 
@@ -662,6 +664,24 @@ and a real domain together is separate, larger work (nginx, certificates and
 **Weight:** small for the zone and the button, medium for the wildcard
 certificate. Build the zone and the button first and leave the certificate
 until a limit is actually hit.
+
+---
+
+## Phase 7k: What an ISP operator would need — **planned**
+
+From an imagined review in the style of Todd (security and operations) of what it would take for someone running their own network to use this. Nothing here is built. A real conversation with him comes first (questions are in the provider list); these are the asks that are already clear.
+
+| Item | Status | What |
+|---|---|---|
+| Build the control plane from source | planned | A documented build with the lockfiles he can audit, and a checksummed prebuilt console bundle for those who do not want an npm build on the box. Today the console is built by `npm ci && npm run build` at deploy. |
+| Harden the management host, in a setup script the owner can edit | planned | `setup.sh` adds a host firewall (ufw), SSH hardening and fail2ban, from `docs/security-findings.md` item 2. The script is the owner's to change: the docs say where it lives and what to keep. |
+| A backup key that cannot delete | planned | The owner creates a write-only key (or turns on object lock) for the backup bucket; the self-hosting docs say how, and the offsite backup check warns when the key it holds can delete. Today the key in the vault can (`security-findings.md` item 3). |
+| Audit trail that holds up | planned | Confirm deploys, server access, key changes and the static-site versions are all recorded with who and what; keep a copy off the management box so a break-in cannot rewrite it. |
+| Deploying by hand when the control plane is down | planned | A short runbook: the servers keep serving, how to log in over SSH, the commands a deploy runs, how to roll back by hand. |
+| IPv6, MTU and firewall, written down and tested | planned | A "what is open and why" page per server, a firewall test that covers IPv6 (ufw's IPv6 setting, allow-lists on IPv4 only), and the MTU assumptions written in the docs. |
+| FreeBSD, if a provider offers it | planned | Vultr offers it. First a Vultr server added by hand through Custom over SSH, then recipes for `pkg`, `rc.d` and `pf` in place of `apt`, systemd and ufw, then the agent on FreeBSD. A project of its own: nothing is estimated until the first server is tried. |
+
+Not asked for, left out: abuse handling (a SaaS-edition concern).
 
 ---
 
