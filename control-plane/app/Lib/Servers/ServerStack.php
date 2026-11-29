@@ -81,7 +81,7 @@ final class ServerStack
     /** Why this branch cannot be installed or configured on the server, or null when it can. */
     public static function phpRefusal(string $nodeId, string $version): ?string
     {
-        return self::supportsPhp($version) ? null : "PHP {$version} is not offered.";
+        return FreebsdStack::refusal($nodeId, 'PHP') ?? (self::supportsPhp($version) ? null : "PHP {$version} is not offered.");
     }
 
     public static function phpBinary(string $version): string
@@ -118,6 +118,9 @@ final class ServerStack
      * change later without stranding a server that has the old one.
      */
     public const ADMIN_USER = 'cloudmgr';
+
+    /** certbot's deploy hook. certbot checks that its first word is a program on PATH, and FreeBSD has no systemctl, so a shell chooses. */
+    public const NGINX_RELOAD_HOOK = "sh -c 'systemctl reload nginx 2>/dev/null || service nginx reload'";
 
     /** Room for long server names: an sslip.io name on a balancer passes nginx's default. */
     public const NGINX_NAMES = "server_names_hash_bucket_size 128;\n";
@@ -292,7 +295,7 @@ final class ServerStack
             'id' => 'nginx-catch-all',
             'type' => 'file',
             'path' => '/etc/nginx/conf.d/00-catch-all.conf',
-            'content_b64' => base64_encode($this->catchAll()),
+            'content_b64' => base64_encode(self::catchAll()),
             'mode' => '0644',
         ];
 
@@ -531,7 +534,7 @@ CONF;
         ]];
     }
 
-    private function catchAll(): string
+    public static function catchAll(): string
     {
         return <<<'CONF'
 # Managed by cloud-manager. Requests for a host no site claims are dropped.

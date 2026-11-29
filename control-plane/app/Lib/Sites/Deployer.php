@@ -10,10 +10,12 @@ use App\Lib\Audit\Outcome;
 use App\Lib\Cloud\Spaces;
 use App\Lib\Containers\AppRecipes;
 use App\Lib\Containers\ContainerApps;
-use App\Lib\Templates\Definition;
 use App\Lib\Gateway\GatewayClient;
 use App\Lib\GitHub\GitHubApp;
+use App\Lib\Providers\Incus\Ingress;
 use App\Lib\Servers\ServerStack;
+use App\Lib\Services\Services;
+use App\Lib\Templates\Definition;
 use Closure;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -672,7 +674,7 @@ CONF;
         }
         try {
             $this->readCertificateExpiry($site);
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             $this->say('certificate', 'could not read the expiry: '.$e->getMessage()); // Issued fine; the date can be refreshed later.
         }
 
@@ -703,11 +705,11 @@ CONF;
             $this->recipe($custom, $this->sites->uploadCertificateRecipe($custom, $bundle['fullchain'], $bundle['key']));
             $this->say('certificate', 'uploaded; nginx checked and reloaded');
             $this->setCertificateSource($site, 'custom', $bundle['expires_at']);
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             try {
                 $this->recipe($site, $this->sites->restoreCertificateRecipe($site->domain));
                 $this->recipe($site, $this->sites->vhostRecipe($site));
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 $this->say('rollback', 'could not put the previous certificate back on this server; check it by hand');
             }
             throw $e;
@@ -717,7 +719,7 @@ CONF;
         try {
             $this->recipe($custom, $this->sites->discardCertificateBackupRecipe($site->domain));
             $this->recipe($custom, $this->sites->retireCertificateRecipe($site->domain));
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             $this->say('certbot', 'could not remove the old Let\'s Encrypt renewal here (the uploaded certificate is already live): '.mb_substr($e->getMessage(), 0, 200));
         }
     }
@@ -742,17 +744,17 @@ CONF;
         try {
             $this->recipe($letsEncrypt, $this->sites->vhostRecipe($letsEncrypt));
             $this->setCertificateSource($site, 'letsencrypt', null);
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             try {
                 $this->recipe($site, $this->sites->vhostRecipe($site));
-            } catch (\Throwable) {
+            } catch (Throwable) {
             }
             throw $e;
         }
 
         try {
             $this->readCertificateExpiry($letsEncrypt);
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             $this->say('certificate', 'could not read the expiry: '.$e->getMessage());
         }
         $this->retireCustomFiles($site, $site->domain);
@@ -770,7 +772,7 @@ CONF;
             $this->node = $node;
             try {
                 $this->recipe(Sites::on($site, $node), $this->sites->retireCustomCertificateRecipe($domain));
-            } catch (\Throwable $e) {
+            } catch (Throwable $e) {
                 if ($loud) {
                     $this->node = null;
                     throw $e;
@@ -789,7 +791,7 @@ CONF;
     {
         try {
             $this->sites->setCertificateSource($site, $source, $expiresAt);
-        } catch (\Throwable) {
+        } catch (Throwable) {
             $this->sites->setCertificateSource($site, $source, $expiresAt);
         }
     }
@@ -807,7 +809,7 @@ CONF;
      */
     public function renewCertificate(stdClass $site): void
     {
-        $this->command($site, 'exec', ['name' => 'certbot', 'args' => ['renew', '--cert-name', $site->domain, '--force-renewal', '--no-random-sleep-on-renew', '--deploy-hook', 'systemctl reload nginx']], 180);
+        $this->command($site, 'exec', ['name' => 'certbot', 'args' => ['renew', '--cert-name', $site->domain, '--force-renewal', '--no-random-sleep-on-renew', '--deploy-hook', ServerStack::NGINX_RELOAD_HOOK]], 180);
     }
 
     /** Asks the node when the site's certificate ends, and keeps it. Throws if it cannot be read. */
@@ -829,7 +831,7 @@ CONF;
         }
         try {
             return Carbon::createFromFormat('M j H:i:s Y T', preg_replace('/\s+/', ' ', $m[1]), 'UTC')?->utc();
-        } catch (\Throwable) {
+        } catch (Throwable) {
             return null;
         }
     }
@@ -1629,7 +1631,7 @@ CONF;
     private function startBeside(stdClass $site, stdClass $on, string $image, array $env, Closure $progress): array
     {
         $state = ContainerApps::state($site);
-        $port = app(\App\Lib\Services\Services::class)->reserveHostPort($site->node_id, fn (int $p) => ContainerApps::merge((int) $site->id, ['pending_port' => $p]));
+        $port = app(Services::class)->reserveHostPort($site->node_id, fn (int $p) => ContainerApps::merge((int) $site->id, ['pending_port' => $p]));
         $started = ['port' => $port, 'container' => AppRecipes::container($site->name, $port)];
         $c = [
             'name' => $site->name, 'container' => $started['container'], 'image' => $image, 'env_file' => AppRecipes::envPath($site->name), 'env' => $env,
@@ -1749,7 +1751,7 @@ CONF;
             $this->abandon($site, $on, $started);
             $this->node = null;
 
-            throw new RuntimeException("Rollback failed; the live release is unchanged. ".$e->getMessage(), previous: $e);
+            throw new RuntimeException('Rollback failed; the live release is unchanged. '.$e->getMessage(), previous: $e);
         }
         $images = (array) $state['images'];
         // cutOver puts the target first and the version rolled back from after it; an image application's pin follows what runs.
@@ -1782,7 +1784,7 @@ CONF;
             .' "lock" => ["packages" => array_map(fn ($p) => ["require" => ["php" => $p["require"]["php"] ?? null]], $l["packages"] ?? [])]]);';
         try {
             $found = json_decode($this->execOutput($this->at($site, $site->node_id), 'runuser', ['-u', ServerStack::DEPLOY_USER, '--', ServerStack::phpBinary($php), '-r', $read, $appDir]), true);
-        } catch (\Throwable) {
+        } catch (Throwable) {
             return $php;
         }
         if (! is_array($found)) {
@@ -1823,12 +1825,12 @@ CONF;
      */
     public function syncIngress(stdClass $site): ?array
     {
-        if (\App\Lib\Providers\Incus\Ingress::sourceFor($site) === null || ! \App\Lib\Providers\Incus\Ingress::active((string) $site->organization_id)) {
+        if (Ingress::sourceFor($site) === null || ! Ingress::active((string) $site->organization_id)) {
             return null;
         }
-        $routes = \App\Lib\Providers\Incus\Ingress::routes((string) $site->organization_id);
-        $ingress = (object) ['organization_id' => $site->organization_id, 'node_id' => \App\Lib\Providers\Incus\Ingress::nodeId((string) $site->organization_id), 'name' => 'ingress'];
-        $this->recipe($ingress, \App\Lib\Providers\Incus\Ingress::recipe($routes), 600);
+        $routes = Ingress::routes((string) $site->organization_id);
+        $ingress = (object) ['organization_id' => $site->organization_id, 'node_id' => Ingress::nodeId((string) $site->organization_id), 'name' => 'ingress'];
+        $this->recipe($ingress, Ingress::recipe($routes), 600);
 
         return $routes;
     }
