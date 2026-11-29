@@ -183,6 +183,9 @@ final class SshAdoptionTest extends TestCase
         $this->assertStringContainsString('the login has been discarded', $log);
         $this->assertStringNotContainsString('PRIVATE KEY', $log);
         $this->assertSame('disconnect', end(FakeShell::$commands));
+        $done = DB::table('audit_records')->where('action', 'server.ssh_adopted')->first();
+        $this->assertSame('matt@example.com', $done->actor_id, 'The record names who started the adoption.');
+        $this->assertStringNotContainsString('PRIVATE KEY', (string) $done->metadata);
         $install = collect(FakeShell::$commands)->first(fn ($c) => str_contains($c, 'base64 -d'));
         $this->assertStringContainsString('bash "$f"', $install);
         $this->assertStringNotContainsString('sudo', $install, 'root needs no sudo');
@@ -221,6 +224,9 @@ final class SshAdoptionTest extends TestCase
         $this->assertStringContainsString('debian 12', $error);
         $this->assertStringContainsString('0.0.0.0:80', $error);
         $this->assertNull(DB::table('ssh_adoptions')->first()->vault_key);
+        $failed = DB::table('audit_records')->where('action', 'server.ssh_adoption_failed')->first();
+        $this->assertSame('failed', $failed->outcome);
+        $this->assertSame('matt@example.com', $failed->actor_id);
         $this->assertNull(collect(FakeShell::$commands)->first(fn ($c) => str_contains($c, 'base64 -d')), 'Nothing was installed.');
     }
 

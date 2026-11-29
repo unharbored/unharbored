@@ -81,14 +81,14 @@ final class Spaceship
      * @param  string  $domains  one or several, separated by commas or spaces
      * @return int How many records the domains have between them.
      */
-    public function connect(string $organizationId, string $domains, #[SensitiveParameter] string $key, #[SensitiveParameter] string $secret): int
+    public function connect(string $organizationId, string $domains, #[SensitiveParameter] string $key, #[SensitiveParameter] string $secret, ?Actor $actor = null): int
     {
         $names = self::parseDomains($domains);
         $count = $this->check($this->client($key, $secret), $names);
         $this->vault->put($organizationId, self::KEY, $key);
         $this->vault->put($organizationId, self::SECRET, $secret);
         $this->vault->put($organizationId, self::DOMAIN, implode(',', $names));
-        $this->audit->record($organizationId, Actor::system('control-plane'), 'dns.connected', resourceType: 'domain', resourceId: implode(',', $names),
+        $this->audit->record($organizationId, $actor ?? Actor::system('control-plane'), 'dns.connected', resourceType: 'domain', resourceId: implode(',', $names),
             metadata: ['provider' => 'spaceship', 'records' => $count]);
 
         return $count;
@@ -100,13 +100,13 @@ final class Spaceship
      *
      * @return int How many records the domains have between them.
      */
-    public function setDomains(string $organizationId, string $domains): int
+    public function setDomains(string $organizationId, string $domains, ?Actor $actor = null): int
     {
         $names = self::parseDomains($domains);
         $count = $this->check($this->clientFor($organizationId), $names);
         $before = $this->domains($organizationId);
         $this->vault->put($organizationId, self::DOMAIN, implode(',', $names));
-        $this->audit->record($organizationId, Actor::system('control-plane'), 'dns.domains_changed', resourceType: 'domain', resourceId: implode(',', $names),
+        $this->audit->record($organizationId, $actor ?? Actor::system('control-plane'), 'dns.domains_changed', resourceType: 'domain', resourceId: implode(',', $names),
             metadata: ['provider' => 'spaceship', 'before' => $before, 'records' => $count]);
 
         return $count;
@@ -119,13 +119,13 @@ final class Spaceship
     }
 
     /** Forgets the key, secret and domain. Records already made stay at Spaceship. */
-    public function disconnect(string $organizationId): void
+    public function disconnect(string $organizationId, ?Actor $actor = null): void
     {
         $domains = implode(',', $this->domains($organizationId));
         foreach ([self::KEY, self::SECRET, self::DOMAIN] as $name) {
             $this->vault->forget($organizationId, $name);
         }
-        $this->audit->record($organizationId, Actor::system('control-plane'), 'dns.disconnected', resourceType: 'domain', resourceId: $domains, metadata: ['provider' => 'spaceship']);
+        $this->audit->record($organizationId, $actor ?? Actor::system('control-plane'), 'dns.disconnected', resourceType: 'domain', resourceId: $domains, metadata: ['provider' => 'spaceship']);
     }
 
     /** The records of one connected domain. @return list<array{type: string, name: string, address: ?string, ttl: ?int}> */

@@ -334,10 +334,35 @@ final class Spaces
         $copies = $m[1];
         rsort($copies);
         foreach (array_slice($copies, $keep) as $old) {
-            $this->http->delete($url('DELETE', $old))->throw();
+            // A write-only key (or object lock) is refused here: that is the safe setup, so the old copies are left for the owner's lifecycle rule.
+            $gone = $this->http->delete($url('DELETE', $old));
+            if (! $gone->successful() && $gone->status() !== 403) {
+                $gone->throw();
+            }
         }
 
         return sprintf('Copied to %s; %d kept there.', $t['bucket'], min(count($copies), $keep));
+    }
+
+    /**
+     * Whether the stored backup key can delete objects, which it should not: one break-in would then wipe the
+     * backups. Asks the bucket with a DELETE of a random name that no backup has, so there is nothing to remove
+     * (an unversioned bucket answers 204 or 404 and changes nothing; a versioned one only notes that random name).
+     * A refusal (401/403) is the good answer. A bucket with object lock on is not at risk either. Null when unknown.
+     */
+    public function backupKeyCanDelete(array $t): ?bool
+    {
+        $probe = 'cm-write-check-'.bin2hex(random_bytes(12));
+        $answer = $this->http->delete(self::presign('DELETE', $t['endpoint'], $t['bucket'], $probe, $t['key'], $t['secret'], 60));
+        if (in_array($answer->status(), [401, 403], true)) {
+            return false;
+        }
+        if (! in_array($answer->status(), [200, 204, 404], true)) {
+            return null;
+        }
+        $lock = $this->http->get(self::presign('GET', $t['endpoint'], $t['bucket'], '', $t['key'], $t['secret'], 60, params: ['object-lock' => '']));
+
+        return ! ($lock->successful() && str_contains($lock->body(), '<ObjectLockEnabled>Enabled</ObjectLockEnabled>'));
     }
 
     /** How long a URL handed to a server stays valid: its dump or load may run for up to half an hour before it uses it. */

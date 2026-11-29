@@ -6,6 +6,7 @@ namespace App\Lib\Servers;
 
 use App\Lib\Cloud\DatabaseServers;
 use App\Lib\Providers\Incus\Ingress;
+use App\Lib\Services\Services;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -88,6 +89,101 @@ final class Firewall
     }
 
     /**
+     * Every inbound rule the firewall opens, in order: the one list both the
+     * recipe and the "what is open" view are made from, so they cannot disagree.
+     * "from" is null for anyone, "tailnet" for the tailscale0 interface only,
+     * or the address or network a rule is limited to. A rule for an IPv4
+     * source is IPv4 only: with IPV6=yes and default deny, IPv6 stays closed
+     * unless a rule is for anyone, an IPv6 source or an extra service port.
+     *
+     * @param  array{enabled: bool, ssh: list<string>, web: list<string>, ssh_private?: bool, web_private?: bool, ingress?: ?string}  $s
+     * @return list<array{id: string, args: list<string>, description: string, port: int, proto: string, from: ?string, reason: string}>
+     */
+    public static function rules(array $s): array
+    {
+        if (! $s['enabled']) {
+            return [];
+        }
+        $rules = [];
+        $add = function (string $id, array $args, string $description, int $port, string $proto, ?string $from, string $reason) use (&$rules): void {
+            $rules[] = ['id' => $id, 'args' => $args, 'description' => $description, 'port' => $port, 'proto' => $proto, 'from' => $from, 'reason' => $reason];
+        };
+
+        $allow = function (string $id, array $sources, array $ports, string $what, string $reason) use ($add): void {
+            foreach ($ports as $port) {
+                if ($sources === []) {
+                    $add("{$id}-{$port}-any", ['allow', "{$port}/tcp"], "{$what} port {$port} from anywhere", $port, 'tcp', null, $reason);
+
+                    continue;
+                }
+                foreach ($sources as $i => $source) {
+                    $add("{$id}-{$port}-{$i}", ['allow', 'from', $source, 'to', 'any', 'port', (string) $port, 'proto', 'tcp'], "{$what} port {$port} from {$source}", $port, 'tcp', $source, $reason);
+                }
+            }
+        };
+        // Tailnet only replaces a port's public rule (and its list): the port opens on tailscale0 alone.
+        $tailnet = fn (string $id, int $port, string $reason) => $add("{$id}-{$port}-tailnet", ['allow', 'in', 'on', 'tailscale0', 'to', 'any', 'port', (string) $port, 'proto', 'tcp'], "port {$port} from the tailnet only", $port, 'tcp', 'tailnet', $reason);
+        if ($s['ssh_private'] ?? false) {
+            $tailnet('ufw-ssh', 22, 'SSH');
+        } else {
+            $allow('ufw-ssh', $s['ssh'], [22], 'SSH', 'SSH');
+        }
+        if ($s['web_private'] ?? false) {
+            $tailnet('ufw-web', 80, 'web');
+            $tailnet('ufw-web', 443, 'web');
+        } else {
+            $allow('ufw-web', $s['web'], [80, 443], 'web', 'web');
+        }
+        if ($s['web'] !== [] || ($s['web_private'] ?? false)) {
+            // The private network: a load balancer, a pool's other servers, a database's grant.
+            foreach ([80, 443] as $port) {
+                $add("ufw-private-{$port}", ['allow', 'from', '10.0.0.0/8', 'to', 'any', 'port', (string) $port, 'proto', 'tcp'], "private network to port {$port}", $port, 'tcp', '10.0.0.0/8', 'web, from the private network');
+            }
+        }
+        // The Incus host's ingress, which brings visitors without IPv6: HTTP, and HTTPS on its own port.
+        if (($s['ingress'] ?? null) !== null) {
+            foreach ([80, Ingress::PROXY_PORT] as $port) {
+                $add("ufw-ingress-{$port}", ['allow', 'from', $s['ingress'], 'to', 'any', 'port', (string) $port, 'proto', 'tcp'], "the host's ingress to port {$port}", $port, 'tcp', $s['ingress'], "web, from the Incus host's ingress");
+            }
+        }
+        // A database server: its engine's port, from each admitted server and nobody else.
+        foreach ((array) ($s['database']['sources'] ?? []) as $i => $source) {
+            $add("ufw-database-{$i}", ['allow', 'from', $source, 'to', 'any', 'port', (string) $s['database']['port'], 'proto', 'tcp'], "the database port from {$source}", (int) $s['database']['port'], 'tcp', $source, 'database, from an admitted server');
+        }
+        // Ports a service asked for and a person approved (Git over SSH, say). Containers never appear here: they bind 127.0.0.1.
+        foreach ($s['extra'] ?? [] as $p) {
+            $add("ufw-extra-{$p['port']}-{$p['proto']}", ['allow', "{$p['port']}/{$p['proto']}"], "extra port {$p['port']}/{$p['proto']} ({$p['label']}) approved for a service", (int) $p['port'], (string) $p['proto'], null, "extra service port ({$p['label']})");
+        }
+
+        return $rules;
+    }
+
+    /**
+     * A server's settings plus what they open, as the console shows them: the
+     * same extra service ports and ingress the firewall operation applies.
+     *
+     * @return array<string, mixed>
+     */
+    public static function forConsole(string $organizationId, string $nodeId): array
+    {
+        $settings = self::settings($nodeId);
+        $applied = $settings + ['extra' => app(Services::class)->extraPortsOn($nodeId), 'ingress' => Ingress::sourceForNode($organizationId, $nodeId)];
+
+        return $settings + ['open' => self::open($applied)];
+    }
+
+    /**
+     * What is open and why, for the console: the rules without their commands.
+     *
+     * @param  array<string, mixed>  $s
+     * @return list<array{port: int, proto: string, from: ?string, reason: string}>
+     */
+    public static function open(array $s): array
+    {
+        return array_map(fn ($r) => array_intersect_key($r, array_flip(['port', 'proto', 'from', 'reason'])), self::rules($s));
+    }
+
+    /**
      * What the agent runs. Rules are rebuilt from nothing each time, so the
      * firewall is exactly what the lists say. Between the reset and the enable
      * the server is unfiltered, never closed, and a connection already open
@@ -107,57 +203,14 @@ final class Firewall
         $ufw = fn (string $id, array $args, string $why) => ['id' => $id, 'type' => 'command', 'name' => 'ufw', 'args' => $args, 'description' => $why];
         $steps = [
             ['id' => 'ufw-package', 'type' => 'package', 'name' => 'ufw'],
+            // ufw only filters IPv6 when IPV6=yes. Ubuntu ships it that way; this makes it so, whatever the image.
+            ['id' => 'ufw-ipv6', 'type' => 'command', 'name' => 'sh', 'args' => ['-c', "f=/etc/default/ufw; if grep -q '^IPV6=' \$f; then sed -i 's/^IPV6=.*/IPV6=yes/' \$f; else echo 'IPV6=yes' >> \$f; fi"], 'description' => 'make ufw filter IPv6 too'],
             $ufw('ufw-reset', ['--force', 'reset'], 'start from no rules'),
             $ufw('ufw-in', ['default', 'deny', 'incoming'], 'deny incoming by default'),
             $ufw('ufw-out', ['default', 'allow', 'outgoing'], 'allow outgoing'),
         ];
-
-        $allow = function (string $id, array $sources, array $ports, string $what) use (&$steps, $ufw): void {
-            foreach ($ports as $port) {
-                if ($sources === []) {
-                    $steps[] = $ufw("{$id}-{$port}-any", ['allow', "{$port}/tcp"], "{$what} port {$port} from anywhere");
-
-                    continue;
-                }
-                foreach ($sources as $i => $source) {
-                    $steps[] = $ufw("{$id}-{$port}-{$i}", ['allow', 'from', $source, 'to', 'any', 'port', (string) $port, 'proto', 'tcp'], "{$what} port {$port} from {$source}");
-                }
-            }
-        };
-        // Tailnet only replaces a port's public rule (and its list): the port opens on tailscale0 alone.
-        $tailnet = function (string $id, int $port) use (&$steps, $ufw): void {
-            $steps[] = $ufw("{$id}-{$port}-tailnet", ['allow', 'in', 'on', 'tailscale0', 'to', 'any', 'port', (string) $port, 'proto', 'tcp'], "port {$port} from the tailnet only");
-        };
-        if ($s['ssh_private'] ?? false) {
-            $tailnet('ufw-ssh', 22);
-        } else {
-            $allow('ufw-ssh', $s['ssh'], [22], 'SSH');
-        }
-        if ($s['web_private'] ?? false) {
-            $tailnet('ufw-web', 80);
-            $tailnet('ufw-web', 443);
-        } else {
-            $allow('ufw-web', $s['web'], [80, 443], 'web');
-        }
-        if ($s['web'] !== [] || ($s['web_private'] ?? false)) {
-            // The private network: a load balancer, a pool's other servers, a database's grant.
-            foreach ([80, 443] as $port) {
-                $steps[] = $ufw("ufw-private-{$port}", ['allow', 'from', '10.0.0.0/8', 'to', 'any', 'port', (string) $port, 'proto', 'tcp'], "private network to port {$port}");
-            }
-        }
-        // The Incus host's ingress, which brings visitors without IPv6: HTTP, and HTTPS on its own port.
-        if (($s['ingress'] ?? null) !== null) {
-            foreach ([80, Ingress::PROXY_PORT] as $port) {
-                $steps[] = $ufw("ufw-ingress-{$port}", ['allow', 'from', $s['ingress'], 'to', 'any', 'port', (string) $port, 'proto', 'tcp'], "the host's ingress to port {$port}");
-            }
-        }
-        // A database server: its engine's port, from each admitted server and nobody else.
-        foreach ((array) ($s['database']['sources'] ?? []) as $i => $source) {
-            $steps[] = $ufw("ufw-database-{$i}", ['allow', 'from', $source, 'to', 'any', 'port', (string) $s['database']['port'], 'proto', 'tcp'], "the database port from {$source}");
-        }
-        // Ports a service asked for and a person approved (Git over SSH, say). Containers never appear here: they bind 127.0.0.1.
-        foreach ($s['extra'] ?? [] as $p) {
-            $steps[] = $ufw("ufw-extra-{$p['port']}-{$p['proto']}", ['allow', "{$p['port']}/{$p['proto']}"], "extra port {$p['port']}/{$p['proto']} ({$p['label']}) approved for a service");
+        foreach (self::rules($s) as $r) {
+            $steps[] = $ufw($r['id'], $r['args'], $r['description']);
         }
         $steps[] = $ufw('ufw-enable', ['--force', 'enable'], 'firewall on');
 

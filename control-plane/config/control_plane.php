@@ -128,4 +128,19 @@ return [
 
     'custom_path' => base_path('custom'),
 
+    /*
+    |---------------------------------------------------------------------
+    | Off-box audit copy
+    |---------------------------------------------------------------------
+    |
+    | `php artisan audit:export` sends new audit records here, hash chained,
+    | so a break-in on this server cannot rewrite what already left. A URL
+    | that takes a POST, a file on a mount this server can only append to,
+    | or both. See docs/management-server.md.
+    |
+    */
+
+    'audit_export_url' => env('AUDIT_EXPORT_URL'),
+    'audit_export_file' => env('AUDIT_EXPORT_FILE'),
+
 ];

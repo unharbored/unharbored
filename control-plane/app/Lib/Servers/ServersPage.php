@@ -628,7 +628,7 @@ final class ServersPage
             'ssh' => $address !== null ? "ssh {$user}@{$address}" : null,
             'hardened' => (bool) DB::table('nodes')->where('organization_id', Org::id())->where('node_id', $nodeId)->value('ssh_hardened'),
             'hardenBlock' => AdminAccess::hardenBlock($nodeId),
-            'firewall' => Firewall::settings($nodeId),
+            'firewall' => Firewall::forConsole($organizationId, $nodeId),
             'tailnet' => Tailscale::info($nodeId),
             'tailscaleKey' => DB::table('cloud_credentials')->where('organization_id', $organizationId)->where('provider', Tailscale::PROVIDER)->whereNull('revoked_at')->exists(),
             'keys' => DB::table('ssh_keys')->where('organization_id', $organizationId)->orderBy('id')->get(['id', 'name', 'type', 'fingerprint'])

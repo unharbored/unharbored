@@ -499,7 +499,7 @@ final class AccountController
         Gate::authorize('connections');
         $data = $request->validate(['domains' => 'required|string|max:2000']);
         try {
-            $this->providers->setDnsDomains(Org::id(), $data['domains']);
+            $this->providers->setDnsDomains(Org::id(), $data['domains'], $this->actor($request));
         } catch (InvalidArgumentException $e) {
             return back()->withErrors(['provider_dns' => $e->getMessage()])->withFragment('provider-keys');
         }

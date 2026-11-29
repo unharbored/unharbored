@@ -4,14 +4,60 @@ declare(strict_types=1);
 
 namespace App\Lib\Operations;
 
+use App\Lib\Audit\Actor;
+use App\Lib\Audit\AuditLog;
+use App\Lib\Cloud\AutoscalePools;
+use App\Lib\Cloud\BaseImages;
+use App\Lib\Cloud\CredentialStore;
+use App\Lib\Cloud\DatabaseClusters;
+use App\Lib\Cloud\DatabaseServers;
+use App\Lib\Cloud\LoadBalancers;
+use App\Lib\Cloud\ServerProvisioner;
+use App\Lib\Cloud\Spaces;
+use App\Lib\Containers\ContainerApps;
+use App\Lib\Containers\Containers;
 use App\Lib\Gateway\GatewayClient;
-use App\Lib\Servers\AgentUpgrade;
+use App\Lib\Git\GitRemote;
+use App\Lib\Git\GitRepo;
+use App\Lib\Git\GitSources;
+use App\Lib\Providers\Custom\SshAdoption;
+use App\Lib\Providers\Incus\IncusHost;
+use App\Lib\Providers\Incus\Ingress;
+use App\Lib\Providers\Providers;
+use App\Lib\Providers\ProviderServer;
+use App\Lib\Providers\SelfHosted;
+use App\Lib\Resources\ResourceManager;
+use App\Lib\Resources\ResourceState;
+use App\Lib\Scaling\EdgeDriver;
+use App\Lib\Scaling\ServerScaler;
 use App\Lib\Servers\AdminAccess;
+use App\Lib\Servers\AgentUpgrade;
+use App\Lib\Servers\Firewall;
+use App\Lib\Servers\LocalServices;
+use App\Lib\Servers\NodeRemoval;
 use App\Lib\Servers\PhpSettings;
+use App\Lib\Servers\ServerArchiving;
+use App\Lib\Servers\ServerInstall;
 use App\Lib\Servers\ServerStack;
+use App\Lib\Servers\SshKeys;
+use App\Lib\Servers\Tailscale;
+use App\Lib\Servers\Underneath;
+use App\Lib\Services\ServiceRunner;
+use App\Lib\Services\Services;
+use App\Lib\Sites\Archiving;
+use App\Lib\Sites\CertificateBundle;
+use App\Lib\Sites\DatabaseClones;
 use App\Lib\Sites\Deployer;
+use App\Lib\Sites\NewApplications;
+use App\Lib\Sites\Previews;
+use App\Lib\Sites\Runtimes;
+use App\Lib\Sites\SiteBackups;
 use App\Lib\Sites\Sites;
+use App\Lib\Vault\Vault;
 use Closure;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -52,7 +98,7 @@ final class OperationRunner
             title: "Deploy {$site->name}",
             trigger: $trigger,
             actor: $actor,
-            stages: \App\Lib\Containers\ContainerApps::deployStages($site),
+            stages: ContainerApps::deployStages($site),
             siteId: $site->id,
             nodeId: $site->node_id,
             releaseId: Deployer::releaseId($now, $site->branch),
@@ -70,7 +116,7 @@ final class OperationRunner
     {
         $site = $this->site($siteId);
 
-        return $this->operations->create($site->organization_id, 'rollback', "Roll back {$site->name}", $trigger, $actor, \App\Lib\Sites\Runtimes::isContainer($site) ? ['rollback'] : ['rollback', 'workers'], $site->id, $site->node_id);
+        return $this->operations->create($site->organization_id, 'rollback', "Roll back {$site->name}", $trigger, $actor, Runtimes::isContainer($site) ? ['rollback'] : ['rollback', 'workers'], $site->id, $site->node_id);
     }
 
     public function queueHttps(int $siteId, string $trigger, string $actor): int
@@ -100,7 +146,7 @@ final class OperationRunner
     public function queueServerScript(int $siteId, string $trigger, string $actor): int
     {
         $site = $this->site($siteId);
-        \App\Lib\Containers\ContainerApps::refuse($site, 'server script');
+        ContainerApps::refuse($site, 'server script');
 
         return $this->queue($this->operations->create($site->organization_id, 'server_script', "Run the server setup script of {$site->name}", $trigger, $actor, ['run'], $site->id, $site->node_id));
     }
@@ -109,7 +155,7 @@ final class OperationRunner
     public function queueScheduler(int $siteId, string $trigger, string $actor): int
     {
         $site = $this->site($siteId);
-        \App\Lib\Containers\ContainerApps::refuse($site, 'scheduler');
+        ContainerApps::refuse($site, 'scheduler');
 
         return $this->queue($this->operations->create($site->organization_id, 'scheduler', "Apply the scheduler setting of {$site->name}", $trigger, $actor, ['apply'], $site->id, $site->node_id));
     }
@@ -221,7 +267,7 @@ final class OperationRunner
 
                 return $queue();
             });
-        } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
+        } catch (LockTimeoutException) {
             throw $busy;
         }
     }
@@ -244,12 +290,12 @@ final class OperationRunner
         if (! (bool) $site->tls) {
             throw new \InvalidArgumentException("{$site->name} is not on HTTPS yet. Turn HTTPS on first, then upload the certificate.");
         }
-        $bundle = \App\Lib\Sites\CertificateBundle::check($chain, $key, $site->domain);
+        $bundle = CertificateBundle::check($chain, $key, $site->domain);
 
         // The held copy is named after the operation, so two uploads can never overwrite each other's.
         $id = $this->exclusiveCertificateOperation($site, function () use ($site, $bundle, $trigger, $actor) {
             $id = $this->operations->create($site->organization_id, 'certificate_upload', "Upload a certificate for {$site->name}", $trigger, $actor, ['validate', 'apply', 'balancer'], $site->id, $site->node_id);
-            $vault = app(\App\Lib\Vault\Vault::class);
+            $vault = app(Vault::class);
             try {
                 $vault->put($site->organization_id, self::heldCertificate($id), (string) json_encode(['chain' => $bundle['fullchain'], 'key' => $bundle['key']]));
                 $this->queue($id);
@@ -296,8 +342,8 @@ final class OperationRunner
     private function syncBalancerAndAudit(object $operation, object $site, Closure $stage, Closure $log, string $action, array $metadata): void
     {
         $stage('balancer');
-        $log('balancer', $site->load_balancer_id !== null ? app(\App\Lib\Cloud\LoadBalancers::class)->syncCertificate($site) : 'no load balancer; nothing to upload');
-        app(\App\Lib\Audit\AuditLog::class)->record($site->organization_id, \App\Lib\Audit\Actor::user((string) $operation->actor, (string) $operation->actor),
+        $log('balancer', $site->load_balancer_id !== null ? app(LoadBalancers::class)->syncCertificate($site) : 'no load balancer; nothing to upload');
+        app(AuditLog::class)->record($site->organization_id, Actor::user((string) $operation->actor, (string) $operation->actor),
             $action, resourceType: 'site', resourceId: "{$site->node_id}/{$site->name}", metadata: $metadata);
     }
 
@@ -381,7 +427,7 @@ final class OperationRunner
     {
         $site = $this->site($siteId);
         $cluster = DB::table('resources')->where('id', $clusterResourceId)->first() ?? throw new RuntimeException('No such cluster.');
-        \App\Lib\Servers\ServerArchiving::refuseIfClusterArchived($clusterResourceId);
+        ServerArchiving::refuseIfClusterArchived($clusterResourceId);
 
         return $this->queue($this->operations->create($site->organization_id, 'database_attach', "Attach {$site->name} to {$cluster->slug}", $trigger, $actor,
             ['attach'], $site->id, $site->node_id, meta: ['cluster' => $clusterResourceId]));
@@ -392,7 +438,7 @@ final class OperationRunner
     {
         $node = $this->node($nodeId);
 
-        return $this->queue($this->operations->create($node->organization_id, 'service_install', 'Install '.\App\Lib\Servers\LocalServices::label($service).' on '.(strstr($nodeId, '.', true) ?: $nodeId),
+        return $this->queue($this->operations->create($node->organization_id, 'service_install', 'Install '.LocalServices::label($service).' on '.(strstr($nodeId, '.', true) ?: $nodeId),
             $trigger, $actor, ['install'], nodeId: $nodeId, meta: ['service' => $service]));
     }
 
@@ -485,7 +531,7 @@ final class OperationRunner
     {
         $site = $this->site($siteId);
 
-        return $this->queue($this->operations->create($site->organization_id, 'local_service', "Set up {$site->name} on ".\App\Lib\Servers\LocalServices::label($service),
+        return $this->queue($this->operations->create($site->organization_id, 'local_service', "Set up {$site->name} on ".LocalServices::label($service),
             $trigger, $actor, ['install', 'attach'], $site->id, $site->node_id, meta: ['service' => $service]));
     }
 
@@ -499,11 +545,11 @@ final class OperationRunner
             throw new \InvalidArgumentException('A server is added as a web server or a worker server.');
         }
         $site = $this->site($siteId);
-        \App\Lib\Containers\ContainerApps::refuse($site, 'servers');
-        if (\App\Lib\Providers\Incus\IncusHost::reserved(DB::table('nodes')->where('node_id', $nodeId)->value('role'))) {
+        ContainerApps::refuse($site, 'servers');
+        if (IncusHost::reserved(DB::table('nodes')->where('node_id', $nodeId)->value('role'))) {
             throw new \InvalidArgumentException("{$nodeId} is an Incus host or its ingress: nothing runs on it directly.");
         }
-        \App\Lib\Servers\ServerArchiving::refuseIfNodeArchived($nodeId);
+        ServerArchiving::refuseIfNodeArchived($nodeId);
         $short = strstr($nodeId, '.', true) ?: $nodeId;
         $now = gmdate('Ymd\THis\Z');
 
@@ -515,7 +561,7 @@ final class OperationRunner
     public function queueLoadBalancer(int $siteId, string $trigger, string $actor): int
     {
         $site = $this->site($siteId);
-        \App\Lib\Containers\ContainerApps::refuse($site, 'load balancer');
+        ContainerApps::refuse($site, 'load balancer');
 
         return $this->queue($this->operations->create($site->organization_id, 'load_balancer', "Load balance {$site->name}", $trigger, $actor,
             ['create', 'online', 'servers', 'certificate'], $site->id, $site->node_id));
@@ -537,7 +583,7 @@ final class OperationRunner
     public function queuePoolCreate(int $siteId, array $spec, string $trigger, string $actor): int
     {
         $site = $this->site($siteId);
-        \App\Lib\Containers\ContainerApps::refuse($site, 'autoscaling');
+        ContainerApps::refuse($site, 'autoscaling');
 
         return $this->queue($this->operations->create($site->organization_id, 'pool_create', "Autoscale {$site->name}", $trigger, $actor,
             ['pool'], $site->id, $site->node_id, meta: ['spec' => $spec]));
@@ -640,11 +686,11 @@ final class OperationRunner
      */
     public function queuePreviewCreate(int $parentId, string $branch, bool $followPushes, ?int $idleDays, string $trigger, string $actor, ?string $database = null): int
     {
-        \App\Lib\Containers\ContainerApps::refuse($this->site($parentId), 'previews');
-        $preview = app(\App\Lib\Sites\Previews::class)->create($this->site($parentId), $branch, $followPushes, $idleDays, $database);
+        ContainerApps::refuse($this->site($parentId), 'previews');
+        $preview = app(Previews::class)->create($this->site($parentId), $branch, $followPushes, $idleDays, $database);
 
         return $this->queue($this->operations->create($preview->organization_id, 'preview_create', "Preview {$branch} of ".$this->site($parentId)->name, $trigger, $actor,
-            ['database', ...\App\Lib\Sites\Deployer::STAGES, 'https'], $preview->id, $preview->node_id));
+            ['database', ...Deployer::STAGES, 'https'], $preview->id, $preview->node_id));
     }
 
     /**
@@ -667,14 +713,14 @@ final class OperationRunner
         if ($operation->kind === 'database_create' && $operation->status === 'failed') {
             // The server exists and its agent connected; only its setup failed. Setup is safe to run again from the start.
             $meta = json_decode((string) $operation->meta, true) ?: [];
-            $resources = app(\App\Lib\Resources\ResourceManager::class);
+            $resources = app(ResourceManager::class);
             $cluster = $resources->find($operation->organization_id, 'database_cluster', (string) ($meta['slug'] ?? ''));
-            $server = $resources->find($operation->organization_id, 'server', \App\Lib\Cloud\DatabaseServers::serverSlug((string) ($meta['slug'] ?? '')));
-            if (($meta['provider'] ?? 'digitalocean') === 'digitalocean' || $cluster === null || $cluster->state !== \App\Lib\Resources\ResourceState::Failed
-                || $server === null || $server->state === \App\Lib\Resources\ResourceState::Deleted) {
+            $server = $resources->find($operation->organization_id, 'server', DatabaseServers::serverSlug((string) ($meta['slug'] ?? '')));
+            if (($meta['provider'] ?? 'digitalocean') === 'digitalocean' || $cluster === null || $cluster->state !== ResourceState::Failed
+                || $server === null || $server->state === ResourceState::Deleted) {
                 throw new \InvalidArgumentException('Its server is gone, so this cannot carry on. Destroy the cluster and make it again.');
             }
-            $resources->transition($cluster, \App\Lib\Resources\ResourceState::Provisioning, reason: "Setting up again, by {$actor}", actor: \App\Lib\Audit\Actor::system('control-plane'));
+            $resources->transition($cluster, ResourceState::Provisioning, reason: "Setting up again, by {$actor}", actor: Actor::system('control-plane'));
             $this->operations->reopen($id);
             $this->operations->log($id, 'retry', "setup again, by {$actor}");
 
@@ -689,7 +735,7 @@ final class OperationRunner
             if ($failed !== 'server' || ($meta['server']['mode'] ?? '') !== 'new') {
                 throw new \InvalidArgumentException('The server can only be changed while it is the step that failed.');
             }
-            $provider = app(\App\Lib\Providers\Providers::class)->get((string) ($meta['provider'] ?? 'digitalocean'));
+            $provider = app(Providers::class)->get((string) ($meta['provider'] ?? 'digitalocean'));
             $catalog = $provider->catalog();
             if (! $catalog->hasRegion($server['region']) || ! $catalog->hasSize($server['size'])) {
                 throw new \InvalidArgumentException('Pick a region and size from the lists.');
@@ -783,9 +829,9 @@ final class OperationRunner
         if (($node->role ?? null) === 'ingress') {
             throw new \InvalidArgumentException('The IPv4 ingress belongs to the Incus host; it goes when the host is destroyed.');
         }
-        $host = ($node->role ?? null) === \App\Lib\Providers\Incus\IncusHost::ROLE;
+        $host = ($node->role ?? null) === IncusHost::ROLE;
         if ($host) {
-            \App\Lib\Providers\Incus\IncusHost::assertEmpty($node->organization_id);
+            IncusHost::assertEmpty($node->organization_id);
         }
 
         return $this->queue($this->operations->create($node->organization_id, 'server_destroy',
@@ -802,7 +848,7 @@ final class OperationRunner
     {
         $node = $this->node($nodeId);
         $slug = strstr($nodeId, '.', true) ?: $nodeId;
-        $under = \App\Lib\Servers\Underneath::of($nodeId);
+        $under = Underneath::of($nodeId);
         if ($under['blockers'] !== []) {
             throw new \InvalidArgumentException(implode(' ', $under['blockers']));
         }
@@ -835,7 +881,7 @@ final class OperationRunner
      */
     public function queueDropletDestroy(int $resourceId, string $trigger, string $actor): int
     {
-        $resource = app(\App\Lib\Resources\ResourceManager::class)->findById($resourceId)
+        $resource = app(ResourceManager::class)->findById($resourceId)
             ?? throw new \InvalidArgumentException('No such Droplet.');
         if ($resource->type !== 'server' || $resource->externalId === null) {
             throw new \InvalidArgumentException('That record is not a Droplet the platform can destroy.');
@@ -897,14 +943,14 @@ final class OperationRunner
     public function queueSiteRestoreFromClusterBackup(int $siteId, string $backupCreatedAt, string $trigger, string $actor): int
     {
         $site = $this->site($siteId);
-        $cluster = $site->database_cluster_id !== null ? app(\App\Lib\Resources\ResourceManager::class)->findById((int) $site->database_cluster_id) : null;
+        $cluster = $site->database_cluster_id !== null ? app(ResourceManager::class)->findById((int) $site->database_cluster_id) : null;
         if ($cluster === null) {
             throw new \InvalidArgumentException("{$site->name} is not on a managed database.");
         }
-        if (! in_array($backupCreatedAt, array_column(app(\App\Lib\Cloud\DatabaseClusters::class)->backups($cluster, \App\Lib\Sites\Sites::attachedAt($site)), 'created_at'), true)) {
+        if (! in_array($backupCreatedAt, array_column(app(DatabaseClusters::class)->backups($cluster, Sites::attachedAt($site)), 'created_at'), true)) {
             throw new \InvalidArgumentException("{$cluster->slug} has no backup from {$backupCreatedAt} that holds {$site->name}'s database.");
         }
-        $at = \Illuminate\Support\Carbon::parse($backupCreatedAt)->utc();
+        $at = Carbon::parse($backupCreatedAt)->utc();
 
         return $this->queue($this->operations->create($site->organization_id, 'site_restore_time', "Restore {$site->name}'s database from DigitalOcean's backup of {$at->format('Y-m-d H:i')} UTC", $trigger, $actor,
             ['fork', 'online', 'restore', 'cleanup'], $site->id, $site->node_id,
@@ -923,7 +969,7 @@ final class OperationRunner
     public function queueDatabaseReissue(int $clusterResourceId, ?string $address, string $trigger, string $actor): int
     {
         $cluster = DB::table('resources')->where('id', $clusterResourceId)->first() ?? throw new RuntimeException('No such cluster.');
-        \App\Lib\Servers\ServerArchiving::refuseIfClusterArchived($clusterResourceId);
+        ServerArchiving::refuseIfClusterArchived($clusterResourceId);
 
         return $this->queue($this->operations->create($cluster->organization_id, 'database_reissue', "New certificate for database cluster {$cluster->slug}", $trigger, $actor,
             ['reissue'], meta: ['cluster' => $clusterResourceId, 'address' => $address]));
@@ -944,7 +990,7 @@ final class OperationRunner
     public function queueAdoptSsh(string $organizationId, string $nodeId, int $adoptionId, string $trigger, string $actor, ?string $role = null): int
     {
         $name = strstr($nodeId, '.', true) ?: $nodeId;
-        $host = $role === \App\Lib\Providers\Incus\IncusHost::ROLE;
+        $host = $role === IncusHost::ROLE;
 
         return $this->queue($this->operations->create($organizationId, 'adopt_ssh', $host ? "Connect {$name} over SSH as an Incus host" : "Connect {$name} over SSH", $trigger, $actor,
             ['connect', 'preflight', 'install', 'enroll', $host ? 'incus' : 'stack'], nodeId: $nodeId, meta: ['adoption_id' => $adoptionId] + ($host ? ['role' => $role] : [])));
@@ -973,7 +1019,7 @@ final class OperationRunner
     /** @param  list<int>|null  $keys  SSH keys to install, picked by the user; null for the organisation's defaults. */
     public function queueProvision(string $organizationId, string $slug, array $spec, string $trigger, string $actor, ?array $keys = null): int
     {
-        $host = ($spec['role'] ?? null) === \App\Lib\Providers\Incus\IncusHost::ROLE;
+        $host = ($spec['role'] ?? null) === IncusHost::ROLE;
 
         return $this->queue($this->operations->create($organizationId, 'provision', $host ? "Create Incus host {$slug}" : "Create server {$slug}", $trigger, $actor,
             ['preflight', 'create', 'enroll', $host ? 'incus' : 'stack'], nodeId: "{$slug}.{$organizationId}", meta: ['slug' => $slug, 'spec' => $spec] + ($keys !== null ? ['keys' => array_values($keys)] : [])));
@@ -1000,7 +1046,7 @@ final class OperationRunner
             throw new \InvalidArgumentException('A server is added as a web server or a worker server.');
         }
         $site = $this->site($siteId);
-        \App\Lib\Containers\ContainerApps::refuse($site, 'servers');
+        ContainerApps::refuse($site, 'servers');
 
         return $this->queue($this->operations->create($site->organization_id, 'site_server_create', "Make a new {$role} server for {$site->name}", 'console', $actor, ['server', 'add'],
             siteId: $site->id, nodeId: $site->node_id, meta: ['server' => $server, 'role' => $role, 'done' => [], 'children' => []]));
@@ -1126,8 +1172,8 @@ final class OperationRunner
             };
             $this->operations->succeed($id, $fields);
             $echo('== succeeded');
-            if (in_array($operation->kind, \App\Lib\Providers\Incus\Ingress::AFFECTS, true)) {
-                app(\App\Lib\Providers\Incus\Ingress::class)->queueSync($operation->organization_id, "after {$operation->kind}", 'system');
+            if (in_array($operation->kind, Ingress::AFFECTS, true)) {
+                app(Ingress::class)->queueSync($operation->organization_id, "after {$operation->kind}", 'system');
             }
 
             return 'succeeded';
@@ -1165,9 +1211,9 @@ final class OperationRunner
             $site = $this->site((int) $operation->site_id);
 
             if ($step === 'address') {
-                $ip = \App\Lib\Sites\NewApplications::publicIp($site->organization_id, $site->node_id)
+                $ip = NewApplications::publicIp($site->organization_id, $site->node_id)
                     ?? throw new RuntimeException("{$site->node_id} has no public address recorded.");
-                $domain = \App\Lib\Sites\NewApplications::sslipDomain($site->name, $ip);
+                $domain = NewApplications::sslipDomain($site->name, $ip);
                 $site = $this->sites->changeDomain($site, $domain);
                 $log('address', "{$domain}, until a domain of its own is added");
                 if (($routes = $this->deployer->syncIngress($site)) !== null) {
@@ -1183,11 +1229,11 @@ final class OperationRunner
             // has accepted this application's deploy key. The key is the only
             // thing the user has to do, so it is said once, in the log.
             if ($step === 'access') {
-                $repo = \App\Lib\Git\GitRepo::parse($site->repository);
+                $repo = GitRepo::parse($site->repository);
                 $private = (string) $this->sites->deployKey($site);
-                if ($private !== '' && app(\App\Lib\Git\GitRemote::class)->accepts($repo, $private)) {
+                if ($private !== '' && app(GitRemote::class)->accepts($repo, $private)) {
                     // The key works; the branch must exist before anything is built, and can be changed in Source settings meanwhile.
-                    $existing = app(\App\Lib\Git\GitSources::class)->siteBranches($site, $private);
+                    $existing = app(GitSources::class)->siteBranches($site, $private);
                     if ($existing !== null && ! in_array($site->branch, $existing, true)) {
                         $problem = "{$repo->path} has no branch called {$site->branch}. It has: ".implode(', ', array_slice($existing, 0, 12)).'. Change the branch in the application\'s Source settings; this step continues by itself.';
                         if (($meta['branch_told'] ?? null) !== $site->branch) {
@@ -1195,10 +1241,10 @@ final class OperationRunner
                             $this->operations->mergeMeta($id, ['branch_told' => $site->branch]);
                         }
                         $this->operations->mergeMeta($id, ['branch_problem' => $problem]);
-                        if (now()->greaterThan(\Illuminate\Support\Carbon::parse($operation->created_at)->addMinutes(60))) {
+                        if (now()->greaterThan(Carbon::parse($operation->created_at)->addMinutes(60))) {
                             throw new RuntimeException("{$repo->path} has no branch called {$site->branch}, and it was not changed within an hour. Nothing was deployed; set the branch in the application's Source settings, then deploy.");
                         }
-                        throw new OperationWaiting();
+                        throw new OperationWaiting;
                     }
                     $log('access', "{$repo->host} has accepted the deploy key"." and {$site->branch} exists");
                     $meta['done'][] = $step;
@@ -1211,10 +1257,10 @@ final class OperationRunner
                     $log('access', trim((string) $site->deploy_key_public));
                     $this->operations->mergeMeta($id, ['access_told' => true]);
                 }
-                if (now()->greaterThan(\Illuminate\Support\Carbon::parse($operation->created_at)->addMinutes(60))) {
+                if (now()->greaterThan(Carbon::parse($operation->created_at)->addMinutes(60))) {
                     throw new RuntimeException("The deploy key was not added to {$repo->path} on {$repo->host} within an hour. Nothing was deployed; add it, then use the application's Source settings or create it again.");
                 }
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
 
             // The move keeps HTTPS only if the site had it when the move began;
@@ -1245,8 +1291,8 @@ final class OperationRunner
                     'deploy' => $this->queueDeploy((int) $site->id, 'app_create', $actor),
                     'https' => $this->queueHttps((int) $site->id, 'app_create', $actor),
                     'balancer' => $this->queueLoadBalancer((int) $site->id, 'app_create', $actor),
-                    'balancer-address' => $this->queueDomain((int) $site->id, \App\Lib\Sites\NewApplications::sslipDomain($site->name,
-                        (string) (app(\App\Lib\Cloud\LoadBalancers::class)->of($site)->attributes['ip'] ?? throw new RuntimeException('The load balancer has no address yet.'))), 'app_create', $actor),
+                    'balancer-address' => $this->queueDomain((int) $site->id, NewApplications::sslipDomain($site->name,
+                        (string) (app(LoadBalancers::class)->of($site)->attributes['ip'] ?? throw new RuntimeException('The load balancer has no address yet.'))), 'app_create', $actor),
                     'pool' => $this->queuePoolCreate((int) $site->id, $meta['pool'], 'app_create', $actor),
                     'balancer-https' => $this->queueHttps((int) $site->id, 'app_create', $actor),
                     'redeploy' => $this->queueDeploy((int) $site->id, 'app_create', $actor),
@@ -1256,12 +1302,12 @@ final class OperationRunner
                 $this->operations->mergeMeta($id, ['children' => $meta['children']]);
                 $log($step, "operation #{$child} started");
 
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
 
             $result = $this->operations->find((int) $child);
             if (in_array($result->status ?? null, ['queued', 'running', 'waiting'], true)) {
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
             if (($result->status ?? null) !== 'succeeded') {
                 throw new RuntimeException("{$step} failed (operation #{$child}): ".($result->error ?? 'no detail'));
@@ -1289,11 +1335,11 @@ final class OperationRunner
     }
 
     /** The person who pressed the button, or the label of what started it (a push, a schedule). */
-    private function actorOf(object $operation): \App\Lib\Audit\Actor
+    private function actorOf(object $operation): Actor
     {
         $who = (string) $operation->actor;
 
-        return $operation->trigger === 'console' && str_contains($who, '@') ? \App\Lib\Audit\Actor::user($who, $who) : \App\Lib\Audit\Actor::system($who !== '' ? $who : 'control-plane');
+        return $operation->trigger === 'console' && str_contains($who, '@') ? Actor::user($who, $who) : Actor::system($who !== '' ? $who : 'control-plane');
     }
 
     /** @return array<string, mixed> */
@@ -1322,16 +1368,16 @@ final class OperationRunner
         $preview = $this->site((int) $operation->site_id);
         $parent = $this->site((int) $preview->parent_site_id);
         $database = $preview->preview_database ?? 'fresh';
-        $clusters = app(\App\Lib\Cloud\DatabaseClusters::class);
+        $clusters = app(DatabaseClusters::class);
         if ($database === 'shared') {
             foreach ($clusters->admitServer($preview, $preview->node_id) as $line) {
                 $log('database', $line);
             }
             $log('database', "uses {$parent->name}'s database; migrations and seeders will not run");
-        } elseif (! \App\Lib\Sites\Previews::onSqliteFor($parent, $database)) {
+        } elseif (! Previews::onSqliteFor($parent, $database)) {
             // Re-entered after a wait: the cluster is attached once.
             if ($preview->database_cluster_id === null) {
-                $cluster = app(\App\Lib\Resources\ResourceManager::class)->findById((int) $parent->database_cluster_id) ?? throw new RuntimeException("{$parent->name}'s cluster is gone.");
+                $cluster = app(ResourceManager::class)->findById((int) $parent->database_cluster_id) ?? throw new RuntimeException("{$parent->name}'s cluster is gone.");
                 foreach ($clusters->attach($preview, $cluster) as $line) {
                     $log('database', $line);
                 }
@@ -1340,7 +1386,7 @@ final class OperationRunner
         } else {
             $why = match (true) {
                 $database === 'sqlite' => '',
-                $parent->database_cluster_id === null && ! str_contains(app(\App\Lib\Sites\Sites::class)->env($parent), 'DB_CONNECTION=sqlite') => ": {$parent->name}'s database is on no cluster here to make another of its kind on",
+                $parent->database_cluster_id === null && ! str_contains(app(Sites::class)->env($parent), 'DB_CONNECTION=sqlite') => ": {$parent->name}'s database is on no cluster here to make another of its kind on",
                 default => '',
             };
             $log('database', ($database === 'clone' ? "its own SQLite database, to be filled from {$parent->name}" : 'its own empty SQLite database').$why);
@@ -1364,7 +1410,7 @@ final class OperationRunner
     private function previewDestroy(object $operation, Closure $stage, Closure $log): array
     {
         $stage('remove');
-        foreach (app(\App\Lib\Sites\Previews::class)->destroy($this->site((int) $operation->site_id)) as $line) {
+        foreach (app(Previews::class)->destroy($this->site((int) $operation->site_id)) as $line) {
             $log('preview', $line);
         }
 
@@ -1402,13 +1448,13 @@ final class OperationRunner
         // left billing once the record is gone.
         if ($site->load_balancer_id !== null) {
             $stage('remove');
-            app(\App\Lib\Cloud\LoadBalancers::class)->destroy($site);
+            app(LoadBalancers::class)->destroy($site);
             $log('balancer', 'load balancer and its certificate deleted');
             $site = $this->site((int) $operation->site_id);
         }
         if ($site->autoscale_pool_id !== null) {
             $stage('remove');
-            $members = (\App\Lib\Scaling\ServerScaler::manages($site) ? app(\App\Lib\Scaling\ServerScaler::class) : app(\App\Lib\Cloud\AutoscalePools::class))->destroy($site);
+            $members = (ServerScaler::manages($site) ? app(ServerScaler::class) : app(AutoscalePools::class))->destroy($site);
             $joined = DB::table('site_nodes')->where('site_id', $site->id)->whereNotNull('autoscale_pool_id')->pluck('node_id')->all();
             $log('pool', 'deleted, with its Droplets'.($members === [] ? '' : ': '.implode(', ', array_map(fn ($n) => strstr($n, '.', true) ?: $n, $members))));
             $this->leave($this->site($site->id), array_values(array_unique([...$members, ...$joined])), $log);
@@ -1431,19 +1477,19 @@ final class OperationRunner
                     throw new RuntimeException("Could not remove {$site->name} from ".(strstr($node, '.', true) ?: $node).": {$e->getMessage()}. Nothing was forgotten; try again.", previous: $e);
                 }
             }
-            foreach (app(\App\Lib\Cloud\DatabaseClusters::class)->releaseServer($site, $node) as $line) {
+            foreach (app(DatabaseClusters::class)->releaseServer($site, $node) as $line) {
                 $log('firewall', $line);
             }
         }
 
         $stage('data');
         if ($deleteData) {
-            foreach (app(\App\Lib\Cloud\DatabaseClusters::class)->dropDatabase($site, siteOwned: true) as $line) {
+            foreach (app(DatabaseClusters::class)->dropDatabase($site, siteOwned: true) as $line) {
                 $log('database', $line);
             }
             if ($site->bucket_id !== null) {
                 try {
-                    foreach (app(\App\Lib\Cloud\Spaces::class)->remove($site) as $line) {
+                    foreach (app(Spaces::class)->remove($site) as $line) {
                         $log('bucket', $line);
                     }
                 } catch (Throwable $e) {
@@ -1481,8 +1527,8 @@ final class OperationRunner
         $slug = (string) ($meta['slug'] ?? ($opNode !== '' ? (strstr($opNode, '.', true) ?: $opNode) : ''));
 
         $resource = isset($meta['resource'])
-            ? app(\App\Lib\Resources\ResourceManager::class)->findById((int) $meta['resource'])
-            : ($opNode !== '' ? app(\App\Lib\Resources\ResourceManager::class)->find((string) DB::table('nodes')->where('node_id', $opNode)->value('organization_id'), 'server', $slug) : null);
+            ? app(ResourceManager::class)->findById((int) $meta['resource'])
+            : ($opNode !== '' ? app(ResourceManager::class)->find((string) DB::table('nodes')->where('node_id', $opNode)->value('organization_id'), 'server', $slug) : null);
         if ($resource === null || $resource->externalId === null) {
             throw new RuntimeException("{$slug} is not a Droplet this platform created.");
         }
@@ -1514,20 +1560,20 @@ final class OperationRunner
             throw new RuntimeException("{$slug} holds retained data for {$app}. Delete that retained data first.");
         }
 
-        if (($node->role ?? null) === \App\Lib\Providers\Incus\IncusHost::ROLE) {
+        if (($node->role ?? null) === IncusHost::ROLE) {
             $stage('host');
-            app(\App\Lib\Providers\Incus\IncusHost::class)->teardown($resource->organizationId, $nodeId, $log, (string) $operation->actor);
+            app(IncusHost::class)->teardown($resource->organizationId, $nodeId, $log, (string) $operation->actor);
         }
 
         $stage('destroy');
-        app(\App\Lib\Cloud\ServerProvisioner::class)->destroy($resource, \App\Lib\Audit\Actor::system((string) $operation->actor));
-        $selfHosted = app(\App\Lib\Providers\Providers::class)->has((string) $resource->provider)
-            && app(\App\Lib\Providers\Providers::class)->get((string) $resource->provider) instanceof \App\Lib\Providers\SelfHosted;
+        app(ServerProvisioner::class)->destroy($resource, Actor::system((string) $operation->actor));
+        $selfHosted = app(Providers::class)->has((string) $resource->provider)
+            && app(Providers::class)->get((string) $resource->provider) instanceof SelfHosted;
         $log('server', "{$resource->externalId} destroyed".($selfHosted ? '; its share of the host is free again' : '; billing stops'));
 
         if ($node !== null) {
             try {
-                app(\App\Lib\Servers\NodeRemoval::class)->revoke($node, 'destroyed');
+                app(NodeRemoval::class)->revoke($node, 'destroyed');
                 $log('server', 'removed from the platform; its certificate is revoked');
             } catch (Throwable $e) {
                 $log('server', 'destroyed; the certificate revocation will apply at the next gateway sync: '.$e->getMessage());
@@ -1557,7 +1603,7 @@ final class OperationRunner
 
             return [];
         }
-        $under = \App\Lib\Servers\Underneath::of($nodeId, $id);
+        $under = Underneath::of($nodeId, $id);
         if ($under['blockers'] !== []) {
             throw new RuntimeException(implode(' ', $under['blockers']));
         }
@@ -1567,8 +1613,8 @@ final class OperationRunner
             throw new RuntimeException($e->getMessage().' It appeared after you chose; review the list and delete again.');
         }
         // The end of an archived server's life: it is brought back under management (a record only) so its children can run.
-        if (\App\Lib\Servers\ServerArchiving::isNodeArchived($nodeId)) {
-            app(\App\Lib\Servers\ServerArchiving::class)->restoreServer((string) $operation->organization_id, $nodeId, \App\Lib\Audit\Actor::system($actor));
+        if (ServerArchiving::isNodeArchived($nodeId)) {
+            app(ServerArchiving::class)->restoreServer((string) $operation->organization_id, $nodeId, Actor::system($actor));
             $log('server', "{$slug} was archived: brought back under management so it can be deleted");
         }
         $run = function (int $child, string $what) use ($log, $echo): void {
@@ -1589,7 +1635,7 @@ final class OperationRunner
             $choice = $choices[$item['key']];
             $site = $this->site($siteId);
             if ($site->archived_at !== null) {
-                app(\App\Lib\Sites\Archiving::class)->restore($site->organization_id, $siteId, \App\Lib\Audit\Actor::system($actor), checkHost: false);
+                app(Archiving::class)->restore($site->organization_id, $siteId, Actor::system($actor), checkHost: false);
                 $log('app', "{$site->name}: brought back under management so it can be deleted");
             }
             if ($choice === 'detach') {
@@ -1623,7 +1669,7 @@ final class OperationRunner
         $stage('server');
         $node = DB::table('nodes')->where('node_id', $nodeId)->first();
         $resource = DB::table('resources')->where('organization_id', $operation->organization_id)->where('type', 'server')->where('slug', $slug)->first();
-        $removal = app(\App\Lib\Servers\NodeRemoval::class);
+        $removal = app(NodeRemoval::class);
         if ($node === null) {
             $log('server', "{$slug} was removed with its database server");
         } elseif ($resource !== null && $resource->state === 'deleted') {
@@ -1675,7 +1721,7 @@ final class OperationRunner
         if ($archive->database_cluster_id !== null) {
             $pseudo = (object) ['name' => $archive->name, 'organization_id' => $archive->organization_id,
                 'database_cluster_id' => $archive->database_cluster_id, 'parent_site_id' => null, 'preview_database' => null];
-            foreach (app(\App\Lib\Cloud\DatabaseClusters::class)->dropDatabase($pseudo, siteOwned: true) as $line) {
+            foreach (app(DatabaseClusters::class)->dropDatabase($pseudo, siteOwned: true) as $line) {
                 $log('database', $line);
             }
         }
@@ -1727,7 +1773,7 @@ final class OperationRunner
         $this->node = null;
         DB::table('nodes')->where('node_id', $nodeId)->update(['ssh_hardened' => $on]);
         $who = (string) ($operation->actor ?? 'console');
-        app(\App\Lib\Audit\AuditLog::class)->record($node->organization_id, \App\Lib\Audit\Actor::user($who, $who), $on ? 'node.ssh_hardened' : 'node.ssh_unhardened', resourceType: 'node', resourceId: $nodeId);
+        app(AuditLog::class)->record($node->organization_id, Actor::user($who, $who), $on ? 'node.ssh_hardened' : 'node.ssh_unhardened', resourceType: 'node', resourceId: $nodeId);
         $log('ssh', $on ? 'root and password login are off; only keys get in' : 'root and password login are allowed again');
 
         return [];
@@ -1744,7 +1790,7 @@ final class OperationRunner
     {
         $nodeId = (string) $operation->node_id;
         $node = DB::table('nodes')->where('node_id', $nodeId)->first() ?? throw new RuntimeException("No server {$nodeId}.");
-        $settings = \App\Lib\Servers\Firewall::settings($nodeId);
+        $settings = Firewall::settings($nodeId);
 
         // Closing a port to everything but the tailnet is only safe while the server is on it.
         if ($settings['enabled'] && ($settings['ssh_private'] || $settings['web_private']) && ! $this->tailnetOnline($node->organization_id, $nodeId)) {
@@ -1753,7 +1799,7 @@ final class OperationRunner
 
         $stage('apply');
         $this->node = $nodeId;
-        $this->applyRecipe((object) ['organization_id' => $node->organization_id, 'node_id' => $nodeId, 'name' => 'firewall'], \App\Lib\Servers\Firewall::recipe($settings + ['extra' => app(\App\Lib\Services\Services::class)->extraPortsOn($nodeId), 'ingress' => \App\Lib\Providers\Incus\Ingress::sourceForNode($node->organization_id, $nodeId)]), 300);
+        $this->applyRecipe((object) ['organization_id' => $node->organization_id, 'node_id' => $nodeId, 'name' => 'firewall'], Firewall::recipe($settings + ['extra' => app(Services::class)->extraPortsOn($nodeId), 'ingress' => Ingress::sourceForNode($node->organization_id, $nodeId)]), 300);
         $this->node = null;
         $log('firewall', $settings['enabled']
             ? 'on: SSH from '.($settings['ssh'] === [] ? 'anywhere' : implode(', ', $settings['ssh'])).'; web from '.($settings['web'] === [] ? 'anywhere' : implode(', ', $settings['web']))
@@ -1774,10 +1820,10 @@ final class OperationRunner
     /** Writes the ingress's nginx with every route on its host, checked by nginx before it is reloaded. */
     private function applyIngress(string $organizationId, string $nodeId, Closure $log): void
     {
-        $routes = \App\Lib\Providers\Incus\Ingress::routes($organizationId);
+        $routes = Ingress::routes($organizationId);
         $this->node = $nodeId;
         try {
-            $this->applyRecipe((object) ['organization_id' => $organizationId, 'node_id' => $nodeId, 'name' => 'ingress'], \App\Lib\Providers\Incus\Ingress::recipe($routes), 600);
+            $this->applyRecipe((object) ['organization_id' => $organizationId, 'node_id' => $nodeId, 'name' => 'ingress'], Ingress::recipe($routes), 600);
         } finally {
             $this->node = null;
         }
@@ -1797,7 +1843,7 @@ final class OperationRunner
         if ($operation->trigger === 'schedule') {
             return []; // The daily read is not a person's action; one audit record per site per day would bury the rest.
         }
-        app(\App\Lib\Audit\AuditLog::class)->record($site->organization_id, \App\Lib\Audit\Actor::user((string) $operation->actor, (string) $operation->actor),
+        app(AuditLog::class)->record($site->organization_id, Actor::user((string) $operation->actor, (string) $operation->actor),
             'site.certificate_checked', resourceType: 'site', resourceId: "{$site->node_id}/{$site->name}", metadata: ['expires_at' => $expires->toIso8601String()]);
 
         return [];
@@ -1844,7 +1890,7 @@ final class OperationRunner
         $this->deployer->setCertificateAutoRenew($site, $on);
         DB::table('sites')->where('id', $site->id)->update(['cert_auto_renew' => $on, 'updated_at' => now()]);
         $log('certbot', 'automatic renewal '.($on ? 'on' : 'off').($on ? '' : '; the expiry warning still applies'));
-        app(\App\Lib\Audit\AuditLog::class)->record($site->organization_id, \App\Lib\Audit\Actor::user((string) $operation->actor, (string) $operation->actor),
+        app(AuditLog::class)->record($site->organization_id, Actor::user((string) $operation->actor, (string) $operation->actor),
             'site.certificate_autorenew', resourceType: 'site', resourceId: "{$site->node_id}/{$site->name}", metadata: ['auto_renew' => $on]);
 
         return [];
@@ -1860,7 +1906,7 @@ final class OperationRunner
     private function certificateUpload(object $operation, Closure $stage, Closure $log): array
     {
         $site = $this->site((int) $operation->site_id);
-        $vault = app(\App\Lib\Vault\Vault::class);
+        $vault = app(Vault::class);
         $name = self::heldCertificate((int) $operation->id);
 
         try {
@@ -1870,7 +1916,7 @@ final class OperationRunner
                 throw new RuntimeException('The uploaded certificate is no longer held. Upload it again.');
             }
             try {
-                $bundle = \App\Lib\Sites\CertificateBundle::check((string) $held['chain'], (string) $held['key'], $site->domain);
+                $bundle = CertificateBundle::check((string) $held['chain'], (string) $held['key'], $site->domain);
             } catch (\InvalidArgumentException $e) {
                 throw new RuntimeException($e->getMessage());
             }
@@ -1900,7 +1946,7 @@ final class OperationRunner
 
         $site = $this->site($site->id);
         $this->syncBalancerAndAudit($operation, $site, $stage, $log, 'site.certificate_reverted',
-            ['issuer' => "Let's Encrypt", 'names' => [$site->domain], 'expires_at' => $site->cert_expires_at !== null ? \Illuminate\Support\Carbon::parse($site->cert_expires_at)->toIso8601String() : null]);
+            ['issuer' => "Let's Encrypt", 'names' => [$site->domain], 'expires_at' => $site->cert_expires_at !== null ? Carbon::parse($site->cert_expires_at)->toIso8601String() : null]);
 
         return [];
     }
@@ -1915,7 +1961,7 @@ final class OperationRunner
             return ['online' => false, 'address' => null, 'name' => null];
         }
 
-        return \App\Lib\Servers\Tailscale::parseStatus($output);
+        return Tailscale::parseStatus($output);
     }
 
     private function tailnetOnline(string $organizationId, string $nodeId): bool
@@ -1932,18 +1978,18 @@ final class OperationRunner
     {
         $nodeId = (string) $operation->node_id;
         $node = $this->node($nodeId);
-        $secret = app(\App\Lib\Cloud\CredentialStore::class)->secret($node->organization_id, \App\Lib\Servers\Tailscale::PROVIDER, "Join {$nodeId} to the tailnet",
-            \App\Lib\Audit\Actor::user((string) $operation->actor, (string) $operation->actor));
+        $secret = app(CredentialStore::class)->secret($node->organization_id, Tailscale::PROVIDER, "Join {$nodeId} to the tailnet",
+            Actor::user((string) $operation->actor, (string) $operation->actor));
         $site = (object) ['organization_id' => $node->organization_id, 'node_id' => $nodeId, 'name' => 'tailscale'];
 
         $stage('join');
         $this->node = $nodeId;
         try {
-            $this->applyRecipe($site, \App\Lib\Servers\Tailscale::joinRecipe(\App\Lib\Servers\Tailscale::hostname($nodeId), (string) ($secret['authkey'] ?? '')), 600);
+            $this->applyRecipe($site, Tailscale::joinRecipe(Tailscale::hostname($nodeId), (string) ($secret['authkey'] ?? '')), 600);
         } finally {
             // The key file must not outlive the attempt.
             try {
-                $this->applyRecipe($site, \App\Lib\Servers\Tailscale::cleanupRecipe(), 60);
+                $this->applyRecipe($site, Tailscale::cleanupRecipe(), 60);
             } catch (Throwable) {
             }
             $this->node = null;
@@ -1954,7 +2000,7 @@ final class OperationRunner
         if (! $status['online']) {
             throw new RuntimeException('Tailscale installed but the server did not come online in the tailnet. Check that the auth key is valid, not expired, and not used up.');
         }
-        \App\Lib\Servers\Tailscale::save($nodeId, ['address' => (string) $status['address'], 'name' => (string) $status['name'], 'joined_at' => now()->toIso8601String()]);
+        Tailscale::save($nodeId, ['address' => (string) $status['address'], 'name' => (string) $status['name'], 'joined_at' => now()->toIso8601String()]);
         $log('tailnet', "joined as {$status['name']} ({$status['address']})");
 
         return [];
@@ -1972,12 +2018,12 @@ final class OperationRunner
         $site = (object) ['organization_id' => $node->organization_id, 'node_id' => $nodeId, 'name' => 'tailscale'];
 
         $stage('firewall');
-        $settings = \App\Lib\Servers\Firewall::settings($nodeId);
+        $settings = Firewall::settings($nodeId);
         if ($settings['ssh_private'] || $settings['web_private']) {
-            \App\Lib\Servers\Firewall::save($nodeId, $settings['enabled'], $settings['ssh'], $settings['web']);
+            Firewall::save($nodeId, $settings['enabled'], $settings['ssh'], $settings['web']);
             if ($settings['enabled']) {
                 $this->node = $nodeId;
-                $this->applyRecipe($site, \App\Lib\Servers\Firewall::recipe(\App\Lib\Servers\Firewall::settings($nodeId)), 300);
+                $this->applyRecipe($site, Firewall::recipe(Firewall::settings($nodeId) + ['extra' => app(Services::class)->extraPortsOn($nodeId), 'ingress' => Ingress::sourceForNode($node->organization_id, $nodeId)]), 300);
                 $this->node = null;
             }
             $log('firewall', 'tailnet only switched off; SSH and the web ports are open as the lists say');
@@ -1985,9 +2031,9 @@ final class OperationRunner
 
         $stage('leave');
         $this->node = $nodeId;
-        $this->applyRecipe($site, \App\Lib\Servers\Tailscale::leaveRecipe(), 120);
+        $this->applyRecipe($site, Tailscale::leaveRecipe(), 120);
         $this->node = null;
-        \App\Lib\Servers\Tailscale::save($nodeId, null);
+        Tailscale::save($nodeId, null);
         $log('tailnet', 'left');
 
         return [];
@@ -2106,7 +2152,7 @@ final class OperationRunner
         } finally {
             $this->deployer->actingAs(null);
         }
-        if (! \App\Lib\Sites\Runtimes::isContainer($site)) {
+        if (! Runtimes::isContainer($site)) {
             $stage('workers');
         }
 
@@ -2119,7 +2165,7 @@ final class OperationRunner
         $stage('certificate');
         $site = $this->deployer->secure($this->site((int) $operation->site_id));
         if ($site->load_balancer_id !== null) {
-            $log('balancer', app(\App\Lib\Cloud\LoadBalancers::class)->syncCertificate($site));
+            $log('balancer', app(LoadBalancers::class)->syncCertificate($site));
         }
         $log('https', "https://{$site->domain}/ is live");
 
@@ -2166,7 +2212,7 @@ final class OperationRunner
         $meta = json_decode((string) $operation->meta, true) ?: [];
         $site = $this->deployer->moveDomain($this->site((int) $operation->site_id), (string) $meta['domain']);
         if ($site->load_balancer_id !== null && (bool) $site->tls) {
-            $log('balancer', app(\App\Lib\Cloud\LoadBalancers::class)->syncCertificate($site));
+            $log('balancer', app(LoadBalancers::class)->syncCertificate($site));
         }
         $log('domain', ((bool) $site->tls ? 'https' : 'http')."://{$site->domain}/ is live; deploy to cache the new APP_URL");
 
@@ -2271,10 +2317,10 @@ final class OperationRunner
         } catch (Throwable $e) {
             // A database that will never be set up says so, instead of staying "creating".
             if (isset($meta['database'])) {
-                $resources = app(\App\Lib\Resources\ResourceManager::class);
+                $resources = app(ResourceManager::class);
                 $cluster = $resources->find($operation->organization_id, 'database_cluster', (string) $meta['database']['cluster']);
-                if ($cluster !== null && $cluster->state === \App\Lib\Resources\ResourceState::Provisioning) {
-                    $resources->transition($cluster, \App\Lib\Resources\ResourceState::Failed, reason: 'The database server could not be set up', error: $e->getMessage(), actor: \App\Lib\Audit\Actor::system('control-plane'));
+                if ($cluster !== null && $cluster->state === ResourceState::Provisioning) {
+                    $resources->transition($cluster, ResourceState::Failed, reason: 'The database server could not be set up', error: $e->getMessage(), actor: Actor::system('control-plane'));
                 }
             }
 
@@ -2296,9 +2342,9 @@ final class OperationRunner
             $stage('install');
             if ($install->fetched_at === null) {
                 if (now()->greaterThan($install->expires_at)) {
-                    throw new RuntimeException('The install command was not run within '.\App\Lib\Servers\ServerInstall::TTL_MINUTES.' minutes. Add the server again for a new one.');
+                    throw new RuntimeException('The install command was not run within '.ServerInstall::TTL_MINUTES.' minutes. Add the server again for a new one.');
                 }
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
             $log('install', "script fetched from {$install->fetched_by}");
             $stage('enroll');
@@ -2306,10 +2352,10 @@ final class OperationRunner
 
         if ($this->operations->currentStage((int) $operation->id) === 'enroll') {
             if (! $this->gateway->isConnected($operation->node_id)) {
-                if (now()->greaterThan(\Illuminate\Support\Carbon::parse($install->fetched_at)->addMinutes(10))) {
+                if (now()->greaterThan(Carbon::parse($install->fetched_at)->addMinutes(10))) {
                     throw new RuntimeException("{$operation->node_id} fetched the installer but never connected. It needs outbound access to {$this->serverName()} on ports 443 and 9443.");
                 }
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
             $log('agent', "{$operation->node_id} connected");
         }
@@ -2329,8 +2375,8 @@ final class OperationRunner
     private function databaseOnOwnServer(object $operation, string $slug, Closure $stage, Closure $log): array
     {
         $stage('setup');
-        $cluster = app(\App\Lib\Resources\ResourceManager::class)->find($operation->organization_id, 'database_cluster', $slug) ?? throw new RuntimeException('The cluster record is gone.');
-        $cluster = app(\App\Lib\Cloud\DatabaseServers::class)->prepare($cluster, $log);
+        $cluster = app(ResourceManager::class)->find($operation->organization_id, 'database_cluster', $slug) ?? throw new RuntimeException('The cluster record is gone.');
+        $cluster = app(DatabaseServers::class)->prepare($cluster, $log);
         $log('cluster', "online at {$cluster->attributes['host']}:{$cluster->attributes['port']}");
 
         return [];
@@ -2349,7 +2395,7 @@ final class OperationRunner
         $adoption = DB::table('ssh_adoptions')->where('id', (int) $meta['adoption_id'])->first() ?? throw new RuntimeException('The request is gone.');
 
         if ($adoption->installed_at === null) {
-            app(\App\Lib\Providers\Custom\SshAdoption::class)->connectAndInstall($adoption, $stage, $log);
+            app(SshAdoption::class)->connectAndInstall($adoption, $stage, $log);
             $adoption = DB::table('ssh_adoptions')->where('id', $adoption->id)->first();
             $log('install', 'the agent is installed; the login has been discarded and will not be used again');
             $stage('enroll');
@@ -2357,14 +2403,14 @@ final class OperationRunner
 
         if ($this->operations->currentStage((int) $operation->id) === 'enroll') {
             if (! $this->gateway->isConnected($operation->node_id)) {
-                if (now()->greaterThan(\Illuminate\Support\Carbon::parse($adoption->installed_at)->addMinutes(10))) {
+                if (now()->greaterThan(Carbon::parse($adoption->installed_at)->addMinutes(10))) {
                     throw new RuntimeException("{$operation->node_id} was installed but never connected. It needs outbound access to {$this->serverName()} on ports 443 and 9443.");
                 }
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
             $log('agent', "{$operation->node_id} connected");
         }
-        if (($meta['role'] ?? null) === \App\Lib\Providers\Incus\IncusHost::ROLE) {
+        if (($meta['role'] ?? null) === IncusHost::ROLE) {
             return $this->installIncusHost($operation, $stage, $log);
         }
 
@@ -2379,7 +2425,7 @@ final class OperationRunner
     private function installIncusHost(object $operation, Closure $stage, Closure $log): array
     {
         $stage('incus');
-        app(\App\Lib\Providers\Incus\IncusHost::class)->install($operation->organization_id, $operation->node_id, $log, (string) $operation->actor);
+        app(IncusHost::class)->install($operation->organization_id, $operation->node_id, $log, (string) $operation->actor);
 
         return [];
     }
@@ -2387,7 +2433,7 @@ final class OperationRunner
     /** A provider's name for a message, "DigitalOcean" for records from before providers. */
     private function providerLabel(?string $provider): string
     {
-        $providers = app(\App\Lib\Providers\Providers::class);
+        $providers = app(Providers::class);
 
         return $providers->has((string) ($provider ?? 'digitalocean')) ? $providers->get((string) ($provider ?? 'digitalocean'))->label() : (string) $provider;
     }
@@ -2409,8 +2455,8 @@ final class OperationRunner
         if (($meta['provider'] ?? 'digitalocean') !== 'digitalocean') {
             return $this->databaseServerCreate($operation, $meta, $stage, $log);
         }
-        $clusters = app(\App\Lib\Cloud\DatabaseClusters::class);
-        $resources = app(\App\Lib\Resources\ResourceManager::class);
+        $clusters = app(DatabaseClusters::class);
+        $resources = app(ResourceManager::class);
 
         if ($this->operations->currentStage((int) $operation->id) !== 'online') {
             $stage('create');
@@ -2422,11 +2468,11 @@ final class OperationRunner
         $record = $resources->find($operation->organization_id, 'database_cluster', (string) $meta['slug'])
             ?? throw new RuntimeException('The cluster record is gone.');
         $record = $clusters->refresh($record);
-        if ($record->state !== \App\Lib\Resources\ResourceState::Active) {
+        if ($record->state !== ResourceState::Active) {
             if ($record->stateEnteredAt !== null && $record->stateEnteredAt->addMinutes(30)->isPast()) {
-                throw new RuntimeException("The cluster has not come online in 30 minutes. Check it in DigitalOcean; it may still be billing.");
+                throw new RuntimeException('The cluster has not come online in 30 minutes. Check it in DigitalOcean; it may still be billing.');
             }
-            throw new OperationWaiting();
+            throw new OperationWaiting;
         }
         $log('cluster', "online at {$record->attributes['host']}:{$record->attributes['port']}");
 
@@ -2443,30 +2489,30 @@ final class OperationRunner
      */
     private function databaseServerCreate(object $operation, array $meta, Closure $stage, Closure $log): array
     {
-        $servers = app(\App\Lib\Cloud\DatabaseServers::class);
-        $resources = app(\App\Lib\Resources\ResourceManager::class);
+        $servers = app(DatabaseServers::class);
+        $resources = app(ResourceManager::class);
         $org = $operation->organization_id;
         $slug = (string) $meta['slug'];
         $node = $servers->nodeId($org, $slug);
         $stageNow = $this->operations->currentStage((int) $operation->id);
 
         // A retry after a failed setup has no running stage, but its server is already made: carry on from there.
-        $existing = $resources->find($org, 'server', \App\Lib\Cloud\DatabaseServers::serverSlug($slug));
-        if ($stageNow === null && $existing !== null && $existing->state !== \App\Lib\Resources\ResourceState::Deleted) {
+        $existing = $resources->find($org, 'server', DatabaseServers::serverSlug($slug));
+        if ($stageNow === null && $existing !== null && $existing->state !== ResourceState::Deleted) {
             $stage('enroll');
             $stageNow = 'enroll';
         }
         if (in_array($stageNow, [null, 'create'], true)) {
             $stage('create');
             $record = $servers->create($org, $slug, (string) $meta['engine'], (string) $meta['provider'], (string) $meta['region'], (string) $meta['size']);
-            $made = $resources->find($org, 'server', \App\Lib\Cloud\DatabaseServers::serverSlug($slug));
-            $log('server', 'created at '.($made !== null ? \App\Lib\Providers\ProviderServer::publicAddress($made->attributes) : $record->externalId));
+            $made = $resources->find($org, 'server', DatabaseServers::serverSlug($slug));
+            $log('server', 'created at '.($made !== null ? ProviderServer::publicAddress($made->attributes) : $record->externalId));
             $stage('enroll');
             $stageNow = 'enroll';
         }
         if ($stageNow === 'enroll') {
             if (! $this->gateway->isConnected($node)) {
-                if (now()->greaterThan(\Illuminate\Support\Carbon::parse($operation->created_at)->addMinutes(15))) {
+                if (now()->greaterThan(Carbon::parse($operation->created_at)->addMinutes(15))) {
                     $cluster = $resources->find($org, 'database_cluster', $slug);
                     try {
                         if ($cluster !== null) {
@@ -2479,7 +2525,7 @@ final class OperationRunner
 
                     throw new RuntimeException("{$node} was created but its agent never connected.");
                 }
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
             $log('agent', "{$node} connected");
         }
@@ -2489,8 +2535,8 @@ final class OperationRunner
         try {
             $cluster = $servers->prepare($cluster, $log);
         } catch (Throwable $e) {
-            if ($cluster->state === \App\Lib\Resources\ResourceState::Provisioning) {
-                $resources->transition($cluster, \App\Lib\Resources\ResourceState::Failed, reason: 'The database server could not be set up', error: $e->getMessage(), actor: \App\Lib\Audit\Actor::system('control-plane'));
+            if ($cluster->state === ResourceState::Provisioning) {
+                $resources->transition($cluster, ResourceState::Failed, reason: 'The database server could not be set up', error: $e->getMessage(), actor: Actor::system('control-plane'));
             }
 
             throw $e;
@@ -2505,8 +2551,8 @@ final class OperationRunner
     {
         $stage('attach');
         $meta = json_decode((string) $operation->meta, true) ?: [];
-        $cluster = app(\App\Lib\Resources\ResourceManager::class)->findById((int) $meta['cluster']) ?? throw new RuntimeException('The cluster is gone.');
-        foreach (app(\App\Lib\Cloud\DatabaseClusters::class)->attach($this->site((int) $operation->site_id), $cluster) as $line) {
+        $cluster = app(ResourceManager::class)->findById((int) $meta['cluster']) ?? throw new RuntimeException('The cluster is gone.');
+        foreach (app(DatabaseClusters::class)->attach($this->site((int) $operation->site_id), $cluster) as $line) {
             $log('db', $line);
         }
 
@@ -2536,17 +2582,17 @@ final class OperationRunner
             if ($child === null) {
                 $child = $step === 'server'
                     ? $this->queueProvision($org, (string) $meta['server']['slug'], ['provider' => (string) $meta['server']['provider'], 'region' => (string) $meta['server']['region'], 'size' => (string) $meta['server']['size']], 'service_create', $actor)
-                    : app(\App\Lib\Services\Services::class)->install($org, $node, (string) $meta['template'], (array) $meta['inputs'], $actor, (string) $meta['role'],
+                    : app(Services::class)->install($org, $node, (string) $meta['template'], (array) $meta['inputs'], $actor, (string) $meta['role'],
                         (bool) $meta['acknowledged'], true, $meta['project'], (bool) $meta['portsApproved'], 'service_create')['operation_id'];
                 $meta['children'][$step] = $child;
                 $this->operations->mergeMeta($id, ['children' => $meta['children']]);
                 $log($step, "operation #{$child} started");
 
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
             $result = $this->operations->find((int) $child);
             if (in_array($result->status ?? null, ['queued', 'running', 'waiting'], true)) {
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
             if (($result->status ?? null) !== 'succeeded') {
                 throw new RuntimeException("{$step} failed (operation #{$child}): ".($result->error ?? 'no detail').($step === 'service' ? " The server {$node} was made and is still there; install the service on it again from the templates, or destroy the server." : ''));
@@ -2582,11 +2628,11 @@ final class OperationRunner
                 $this->operations->mergeMeta($id, ['children' => $meta['children']]);
                 $log($step, "operation #{$child} started");
 
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
             $result = $this->operations->find((int) $child);
             if (in_array($result->status ?? null, ['queued', 'running', 'waiting'], true)) {
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
             if (($result->status ?? null) !== 'succeeded') {
                 throw new RuntimeException("{$step} failed (operation #{$child}): ".($result->error ?? 'no detail').($step === 'add' ? " The server {$node} was made and is still there; add it to the application from its Servers tab, or destroy it." : ''));
@@ -2604,63 +2650,63 @@ final class OperationRunner
     {
         $stage('install');
         $meta = json_decode((string) $operation->meta, true) ?: [];
-        app(\App\Lib\Servers\LocalServices::class)->install($operation->organization_id, (string) $operation->node_id, (string) $meta['service'], $log, $operation->title);
+        app(LocalServices::class)->install($operation->organization_id, (string) $operation->node_id, (string) $meta['service'], $log, $operation->title);
 
         return [];
     }
 
     private function templateServiceInstall(object $operation, Closure $stage, Closure $log): array
     {
-        app(\App\Lib\Services\ServiceRunner::class)->install($operation, $stage, $log, $this->serviceRecipe($operation));
+        app(ServiceRunner::class)->install($operation, $stage, $log, $this->serviceRecipe($operation));
 
         return [];
     }
 
     private function templateServiceAction(object $operation, Closure $stage, Closure $log): array
     {
-        app(\App\Lib\Services\ServiceRunner::class)->action($operation, $stage, $log, $this->serviceRecipe($operation));
+        app(ServiceRunner::class)->action($operation, $stage, $log, $this->serviceRecipe($operation));
 
         return [];
     }
 
     private function templateServiceRemove(object $operation, Closure $stage, Closure $log): array
     {
-        app(\App\Lib\Services\ServiceRunner::class)->remove($operation, $stage, $log, $this->serviceRecipe($operation));
+        app(ServiceRunner::class)->remove($operation, $stage, $log, $this->serviceRecipe($operation));
 
         return [];
     }
 
     private function templateServiceUpdate(object $operation, Closure $stage, Closure $log): array
     {
-        app(\App\Lib\Services\ServiceRunner::class)->update($operation, $stage, $log, $this->serviceRecipe($operation));
+        app(ServiceRunner::class)->update($operation, $stage, $log, $this->serviceRecipe($operation));
 
         return [];
     }
 
     private function templateServiceBackup(object $operation, Closure $stage, Closure $log): array
     {
-        app(\App\Lib\Services\ServiceRunner::class)->backup($operation, $stage, $log, $this->serviceRecipe($operation));
+        app(ServiceRunner::class)->backup($operation, $stage, $log, $this->serviceRecipe($operation));
 
         return [];
     }
 
     private function templateServiceRestore(object $operation, Closure $stage, Closure $log): array
     {
-        app(\App\Lib\Services\ServiceRunner::class)->restore($operation, $stage, $log, $this->serviceRecipe($operation));
+        app(ServiceRunner::class)->restore($operation, $stage, $log, $this->serviceRecipe($operation));
 
         return [];
     }
 
     private function serverContainers(object $operation, Closure $stage, Closure $log): array
     {
-        app(\App\Lib\Containers\Containers::class)->runPrepare($operation, $stage, $log, $this->serviceRecipe($operation));
+        app(Containers::class)->runPrepare($operation, $stage, $log, $this->serviceRecipe($operation));
 
         return [];
     }
 
     private function containerCleanup(object $operation, Closure $stage, Closure $log): array
     {
-        app(\App\Lib\Containers\Containers::class)->runCleanup($operation, $stage, $log);
+        app(Containers::class)->runCleanup($operation, $stage, $log);
 
         return [];
     }
@@ -2677,7 +2723,7 @@ final class OperationRunner
     {
         $meta = json_decode((string) $operation->meta, true) ?: [];
         $site = $this->site((int) $operation->site_id);
-        $services = app(\App\Lib\Servers\LocalServices::class);
+        $services = app(LocalServices::class);
 
         $stage('install');
         $services->install($operation->organization_id, (string) $site->node_id, (string) $meta['service'], $log, $operation->title);
@@ -2693,7 +2739,7 @@ final class OperationRunner
     {
         $stage('clone');
         $meta = json_decode((string) $operation->meta, true) ?: [];
-        app(\App\Lib\Sites\DatabaseClones::class)->clone($this->site((int) $operation->site_id), (string) $meta['name'], (bool) ($meta['schema_only'] ?? false), $log, (string) ($meta['conversion'] ?? ''));
+        app(DatabaseClones::class)->clone($this->site((int) $operation->site_id), (string) $meta['name'], (bool) ($meta['schema_only'] ?? false), $log, (string) ($meta['conversion'] ?? ''));
 
         return [];
     }
@@ -2706,7 +2752,7 @@ final class OperationRunner
         $site = $this->site((int) $operation->site_id);
 
         $stage('admit');
-        foreach (app(\App\Lib\Cloud\DatabaseClusters::class)->admitServer($site, $node) as $line) {
+        foreach (app(DatabaseClusters::class)->admitServer($site, $node) as $line) {
             $log('db', $line);
         }
         $role = (string) ($meta['role'] ?? Sites::ROLE_WEB);
@@ -2727,7 +2773,7 @@ final class OperationRunner
         }
         // A worker server takes no traffic, so the balancer is left as it is.
         if ($site->load_balancer_id !== null && $role !== Sites::ROLE_WORKER) {
-            $log('balancer', app(\App\Lib\Cloud\LoadBalancers::class)->apply($site));
+            $log('balancer', app(LoadBalancers::class)->apply($site));
         }
 
         return ['release_id' => $result['release'], 'commit' => $result['commit']];
@@ -2741,7 +2787,7 @@ final class OperationRunner
      */
     private function loadBalancer(object $operation, Closure $stage, Closure $log): array
     {
-        $balancers = app(\App\Lib\Cloud\LoadBalancers::class);
+        $balancers = app(LoadBalancers::class);
         $id = (int) $operation->id;
 
         if ($this->operations->currentStage($id) !== 'online') {
@@ -2753,12 +2799,12 @@ final class OperationRunner
 
         $site = $this->site((int) $operation->site_id);
         $record = $balancers->refresh($site, $balancers->of($site));
-        if ($record->state !== \App\Lib\Resources\ResourceState::Active) {
+        if ($record->state !== ResourceState::Active) {
             $since = $this->operations->stageStartedAt($id, 'online');
-            if ($since !== null && now()->greaterThan(\Illuminate\Support\Carbon::parse($since)->addMinutes(20))) {
+            if ($since !== null && now()->greaterThan(Carbon::parse($since)->addMinutes(20))) {
                 throw new RuntimeException('The load balancer has not come up in 20 minutes. Check it in DigitalOcean; it may still be billing.');
             }
-            throw new OperationWaiting();
+            throw new OperationWaiting;
         }
         $log('balancer', "active at {$record->attributes['ip']}");
 
@@ -2793,11 +2839,11 @@ final class OperationRunner
         DB::table('site_nodes')->where('site_id', $site->id)->where('node_id', $node)->delete();
         $log('server', 'no longer deployed to');
         if ($site->load_balancer_id !== null) {
-            $log('balancer', app(\App\Lib\Cloud\LoadBalancers::class)->apply($site));
+            $log('balancer', app(LoadBalancers::class)->apply($site));
         }
         $this->deployer->unserve($site, $node);
         $log('server', 'nginx, workers and schedule stopped there; its copy of the site deleted');
-        foreach (app(\App\Lib\Cloud\DatabaseClusters::class)->releaseServer($site, $node) as $line) {
+        foreach (app(DatabaseClusters::class)->releaseServer($site, $node) as $line) {
             $log('firewall', $line);
         }
         if (($meta['destroy'] ?? false) === true) {
@@ -2818,7 +2864,7 @@ final class OperationRunner
         $stage('pool');
         $meta = json_decode((string) $operation->meta, true) ?: [];
         // New autoscaling is ours, on any provider; native pools that already exist keep their own code.
-        $pool = app(\App\Lib\Scaling\ServerScaler::class)->create($this->site((int) $operation->site_id), $meta['spec']);
+        $pool = app(ServerScaler::class)->create($this->site((int) $operation->site_id), $meta['spec']);
         $log('pool', "{$pool->slug} keeps {$meta['spec']['min']} to {$meta['spec']['max']} servers, adding one above "
             .round($meta['spec']['cpu'] * 100).'% CPU; each joins the site once it has the live release');
 
@@ -2833,8 +2879,8 @@ final class OperationRunner
         }
         try {
             $site = $this->site((int) $operation->site_id);
-            if (\App\Lib\Scaling\ServerScaler::manages($site)) {
-                app(\App\Lib\Scaling\ServerScaler::class)->recordFailure($site, $why);
+            if (ServerScaler::manages($site)) {
+                app(ServerScaler::class)->recordFailure($site, $why);
             }
         } catch (Throwable) {
         }
@@ -2845,8 +2891,8 @@ final class OperationRunner
     {
         $meta = json_decode((string) $operation->meta, true) ?: [];
         $site = $this->site((int) $operation->site_id);
-        $scaler = app(\App\Lib\Scaling\ServerScaler::class);
-        $provisioner = app(\App\Lib\Cloud\ServerProvisioner::class);
+        $scaler = app(ServerScaler::class);
+        $provisioner = app(ServerProvisioner::class);
         $slug = (string) $meta['slug'];
         $node = $provisioner->nodeId($site->organization_id, $slug);
 
@@ -2854,24 +2900,24 @@ final class OperationRunner
             if (in_array($this->operations->currentStage((int) $operation->id), [null, 'create'], true)) {
                 $stage('create');
                 $pool = $scaler->of($site);
-                $record = $provisioner->provision($site->organization_id, $slug, $scaler->spec($site, $pool, $slug), \App\Lib\Audit\Actor::system('autoscaler'));
-                $log('server', "{$slug} is {$record->state->value} at ".\App\Lib\Providers\ProviderServer::publicAddress($record->attributes));
+                $record = $provisioner->provision($site->organization_id, $slug, $scaler->spec($site, $pool, $slug), Actor::system('autoscaler'));
+                $log('server', "{$slug} is {$record->state->value} at ".ProviderServer::publicAddress($record->attributes));
                 $stage('enroll');
             }
             if (! $this->gateway->isConnected($node)) {
-                if (now()->greaterThan(\Illuminate\Support\Carbon::parse($operation->created_at)->addMinutes(15))) {
+                if (now()->greaterThan(Carbon::parse($operation->created_at)->addMinutes(15))) {
                     throw new RuntimeException("{$node} was created but its agent never connected.");
                 }
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
         } catch (OperationWaiting $waiting) {
             throw $waiting;
         } catch (Throwable $e) {
             // A server that cannot join is not left billing.
-            $made = app(\App\Lib\Resources\ResourceManager::class)->find($site->organization_id, 'server', $slug);
-            if ($made !== null && $made->externalId !== null && ! in_array($made->state, [\App\Lib\Resources\ResourceState::Deleted, \App\Lib\Resources\ResourceState::Deleting], true)) {
+            $made = app(ResourceManager::class)->find($site->organization_id, 'server', $slug);
+            if ($made !== null && $made->externalId !== null && ! in_array($made->state, [ResourceState::Deleted, ResourceState::Deleting], true)) {
                 try {
-                    $provisioner->destroy($made, \App\Lib\Audit\Actor::system('autoscaler'));
+                    $provisioner->destroy($made, Actor::system('autoscaler'));
                     $log('server', "{$slug} destroyed, so it does not keep billing");
                 } catch (Throwable $cleanup) {
                     $log('error', "{$slug} could not be destroyed and is still billed: {$cleanup->getMessage()}");
@@ -2894,7 +2940,7 @@ final class OperationRunner
         $node = (string) $meta['node'];
         $site = $this->site((int) $operation->site_id);
         $slug = strstr($node, '.', true) ?: $node;
-        $resources = app(\App\Lib\Resources\ResourceManager::class);
+        $resources = app(ResourceManager::class);
         $record = $resources->find($site->organization_id, 'server', $slug);
         // Only what the scaler made is ever destroyed, and never the primary.
         if ($record === null || (int) ($record->attributes['pool'] ?? 0) !== (int) $site->autoscale_pool_id || $node === $site->node_id) {
@@ -2908,13 +2954,13 @@ final class OperationRunner
                 DB::table('site_nodes')->where('site_id', $site->id)->where('node_id', $node)->delete();
                 $log('server', 'no longer deployed to');
                 if ($site->load_balancer_id !== null) {
-                    $log('balancer', app(\App\Lib\Scaling\EdgeDriver::class)->apply($site));
+                    $log('balancer', app(EdgeDriver::class)->apply($site));
                 }
                 $this->operations->mergeMeta((int) $operation->id, ['drained_at' => now()->toIso8601String()]);
                 $meta['drained_at'] = now()->toIso8601String();
             }
-            if (! ($meta['stranded'] ?? false) && now()->lt(\Illuminate\Support\Carbon::parse($meta['drained_at'])->addSeconds(\App\Lib\Scaling\ServerScaler::DRAIN_SECONDS))) {
-                throw new OperationWaiting();
+            if (! ($meta['stranded'] ?? false) && now()->lt(Carbon::parse($meta['drained_at'])->addSeconds(ServerScaler::DRAIN_SECONDS))) {
+                throw new OperationWaiting;
             }
             try {
                 $this->deployer->unserve($site, $node);
@@ -2922,17 +2968,17 @@ final class OperationRunner
             } catch (Throwable $e) {
                 $log('skip', "could not stop it cleanly (it is being destroyed anyway): {$e->getMessage()}");
             }
-            foreach (app(\App\Lib\Cloud\DatabaseClusters::class)->releaseServer($site, $node) as $line) {
+            foreach (app(DatabaseClusters::class)->releaseServer($site, $node) as $line) {
                 $log('firewall', $line);
             }
             $stage('destroy');
         }
 
-        app(\App\Lib\Cloud\ServerProvisioner::class)->destroy($record, \App\Lib\Audit\Actor::system('autoscaler'));
+        app(ServerProvisioner::class)->destroy($record, Actor::system('autoscaler'));
         $log('server', "{$record->externalId} destroyed; billing stops");
         if (($nodeRow = DB::table('nodes')->where('node_id', $node)->first()) !== null) {
             try {
-                app(\App\Lib\Servers\NodeRemoval::class)->revoke($nodeRow, 'autoscale');
+                app(NodeRemoval::class)->revoke($nodeRow, 'autoscale');
                 $log('server', 'its certificate is revoked');
             } catch (Throwable $e) {
                 $log('server', 'the certificate revocation will apply at the next gateway sync: '.$e->getMessage());
@@ -2950,10 +2996,10 @@ final class OperationRunner
         if (in_array($this->operations->currentStage((int) $operation->id), [null, 'connect'], true)) {
             $stage('connect');
             if (! $this->gateway->isConnected($operation->node_id)) {
-                if (now()->greaterThan(\Illuminate\Support\Carbon::parse($operation->created_at)->addMinutes(10))) {
+                if (now()->greaterThan(Carbon::parse($operation->created_at)->addMinutes(10))) {
                     throw new RuntimeException("{$operation->node_id} enrolled but never connected.");
                 }
-                throw new OperationWaiting();
+                throw new OperationWaiting;
             }
         }
         $this->installStack($operation, $stage, $log, 'stack');
@@ -2983,7 +3029,7 @@ final class OperationRunner
 
         // Admitted first: restarting workers onto the release reaches the cache.
         $stage('admit');
-        foreach (app(\App\Lib\Cloud\DatabaseClusters::class)->admitServer($site, $node) as $line) {
+        foreach (app(DatabaseClusters::class)->admitServer($site, $node) as $line) {
             $log('db', $line);
         }
         $stage('release');
@@ -2991,9 +3037,9 @@ final class OperationRunner
         DB::table('site_nodes')->insertOrIgnore(['site_id' => $site->id, 'node_id' => $node, 'autoscale_pool_id' => $site->autoscale_pool_id,
             'created_at' => now(), 'updated_at' => now()]);
         $stage('balancer');
-        $log('balancer', app(\App\Lib\Cloud\LoadBalancers::class)->apply($site));
-        if (\App\Lib\Scaling\ServerScaler::manages($site)) {
-            app(\App\Lib\Scaling\ServerScaler::class)->recordJoined($site);
+        $log('balancer', app(LoadBalancers::class)->apply($site));
+        if (ServerScaler::manages($site)) {
+            app(ServerScaler::class)->recordJoined($site);
         }
 
         return [];
@@ -3015,7 +3061,7 @@ final class OperationRunner
         $meta = json_decode((string) $operation->meta, true) ?: [];
         $scheduled = (bool) ($meta['scheduled'] ?? false);
         $site = $this->site((int) $operation->site_id);
-        $engine = \App\Lib\Scaling\ServerScaler::manages($site) ? app(\App\Lib\Scaling\ServerScaler::class) : app(\App\Lib\Cloud\AutoscalePools::class);
+        $engine = ServerScaler::manages($site) ? app(ServerScaler::class) : app(AutoscalePools::class);
         $engine->resize($site, (int) $meta['min'], (int) $meta['max'], $scheduled);
         $log('pool', "keeps {$meta['min']} to {$meta['max']} servers".($scheduled ? ', until the schedule changes it' : ''));
 
@@ -3027,7 +3073,7 @@ final class OperationRunner
     {
         $site = $this->site((int) $operation->site_id);
         $stage('remove');
-        $nodes = (\App\Lib\Scaling\ServerScaler::manages($site) ? app(\App\Lib\Scaling\ServerScaler::class) : app(\App\Lib\Cloud\AutoscalePools::class))->destroy($site);
+        $nodes = (ServerScaler::manages($site) ? app(ServerScaler::class) : app(AutoscalePools::class))->destroy($site);
         $log('pool', 'deleted, with its servers'.($nodes === [] ? '' : ': '.implode(', ', array_map(fn ($n) => strstr($n, '.', true) ?: $n, $nodes))));
         $stage('leave');
         $joined = DB::table('site_nodes')->where('site_id', $site->id)->whereNotNull('autoscale_pool_id')->pluck('node_id')->all();
@@ -3047,10 +3093,10 @@ final class OperationRunner
     {
         DB::table('site_nodes')->where('site_id', $site->id)->whereIn('node_id', $nodes)->delete();
         if ($site->load_balancer_id !== null) {
-            $log('balancer', app(\App\Lib\Cloud\LoadBalancers::class)->apply($site));
+            $log('balancer', app(LoadBalancers::class)->apply($site));
         }
         foreach ($nodes as $node) {
-            foreach (app(\App\Lib\Cloud\DatabaseClusters::class)->releaseServer($site, $node) as $line) {
+            foreach (app(DatabaseClusters::class)->releaseServer($site, $node) as $line) {
                 $log('firewall', $line);
             }
             try {
@@ -3060,7 +3106,7 @@ final class OperationRunner
                     // carries its pool marker, which remove() refuses. That
                     // refusal used to be swallowed, leaving the certificate
                     // valid and the node row behind.
-                    app(\App\Lib\Servers\NodeRemoval::class)->revoke($nodeRow, 'autoscale');
+                    app(NodeRemoval::class)->revoke($nodeRow, 'autoscale');
                     $log('server', (strstr($node, '.', true) ?: $node).' certificate revoked');
                 }
             } catch (\InvalidArgumentException $e) {
@@ -3068,11 +3114,11 @@ final class OperationRunner
                 $log('skip', $e->getMessage());
             }
             $slug = strstr($node, '.', true) ?: $node;
-            $record = app(\App\Lib\Resources\ResourceManager::class)->find($site->organization_id, 'server', $slug);
-            if ($record !== null && $record->state === \App\Lib\Resources\ResourceState::Active) {
-                $resources = app(\App\Lib\Resources\ResourceManager::class);
-                $record = $resources->transition($record, \App\Lib\Resources\ResourceState::Deleting, reason: 'Removed by its autoscale pool', actor: \App\Lib\Audit\Actor::system('autoscale'));
-                $resources->transition($record, \App\Lib\Resources\ResourceState::Deleted, reason: 'Removed by its autoscale pool', actor: \App\Lib\Audit\Actor::system('autoscale'));
+            $record = app(ResourceManager::class)->find($site->organization_id, 'server', $slug);
+            if ($record !== null && $record->state === ResourceState::Active) {
+                $resources = app(ResourceManager::class);
+                $record = $resources->transition($record, ResourceState::Deleting, reason: 'Removed by its autoscale pool', actor: Actor::system('autoscale'));
+                $resources->transition($record, ResourceState::Deleted, reason: 'Removed by its autoscale pool', actor: Actor::system('autoscale'));
             }
         }
     }
@@ -3083,11 +3129,11 @@ final class OperationRunner
     {
         $stage('backup');
         $site = $this->site((int) $operation->site_id);
-        $backups = app(\App\Lib\Sites\SiteBackups::class);
+        $backups = app(SiteBackups::class);
         $taken = $backups->take($site, (string) (json_decode((string) $operation->meta, true)['kind'] ?? 'manual'));
         $log('backup', sprintf('%s, %s KB', basename($taken['object']), number_format($taken['bytes'] / 1024, 1)));
         foreach ($backups->prune($site) as $old) {
-            $log('prune', basename($old).' is older than '.\App\Lib\Sites\SiteBackups::KEEP_DAYS.' days, deleted');
+            $log('prune', basename($old).' is older than '.SiteBackups::KEEP_DAYS.' days, deleted');
         }
 
         return [];
@@ -3098,12 +3144,12 @@ final class OperationRunner
     {
         $stage('backup');
         $object = (string) (json_decode((string) $operation->meta, true)['object'] ?? '');
-        app(\App\Lib\Sites\SiteBackups::class)->restore($this->site((int) $operation->site_id), $object, function (string $action, string $text) use ($stage, $log) {
+        app(SiteBackups::class)->restore($this->site((int) $operation->site_id), $object, function (string $action, string $text) use ($stage, $log) {
             if ($action === 'down') {
                 $stage('restore');
             }
             $log($action, $text);
-        });
+        }, $this->actorOf($operation));
 
         return [];
     }
@@ -3119,8 +3165,8 @@ final class OperationRunner
     {
         $meta = json_decode((string) $operation->meta, true) ?: [];
         $site = $this->site((int) $operation->site_id);
-        $clusters = app(\App\Lib\Cloud\DatabaseClusters::class);
-        $resources = app(\App\Lib\Resources\ResourceManager::class);
+        $clusters = app(DatabaseClusters::class);
+        $resources = app(ResourceManager::class);
         $backup = (string) $meta['backup'];
 
         if ($this->operations->currentStage((int) $operation->id) !== 'online') {
@@ -3133,18 +3179,18 @@ final class OperationRunner
 
         $fork = $resources->find($operation->organization_id, 'database_cluster', (string) $meta['slug']) ?? throw new RuntimeException('The copy\'s record is gone.');
         $fork = $clusters->refresh($fork);
-        if ($fork->state !== \App\Lib\Resources\ResourceState::Active) {
+        if ($fork->state !== ResourceState::Active) {
             if ($fork->stateEnteredAt !== null && $fork->stateEnteredAt->addMinutes(60)->isPast()) {
                 $clusters->destroy($fork);
                 throw new RuntimeException('The copy did not come online in an hour; it has been destroyed. Nothing was changed.');
             }
-            throw new OperationWaiting();
+            throw new OperationWaiting;
         }
         $log('cluster', "copy online at {$fork->attributes['host']}");
 
         try {
             $stage('restore');
-            app(\App\Lib\Sites\SiteBackups::class)->restoreFromHost($site, (string) $fork->attributes['host'], (int) $fork->attributes['port'], $log);
+            app(SiteBackups::class)->restoreFromHost($site, (string) $fork->attributes['host'], (int) $fork->attributes['port'], $log, $this->actorOf($operation));
         } finally {
             $stage('cleanup');
             try {
@@ -3161,7 +3207,7 @@ final class OperationRunner
     private function storageAttach(object $operation, Closure $stage, Closure $log): array
     {
         $stage('bucket');
-        foreach (app(\App\Lib\Cloud\Spaces::class)->attach($this->site((int) $operation->site_id)) as $line) {
+        foreach (app(Spaces::class)->attach($this->site((int) $operation->site_id)) as $line) {
             $log('spaces', $line);
         }
 
@@ -3172,7 +3218,7 @@ final class OperationRunner
     private function storageDetach(object $operation, Closure $stage, Closure $log): array
     {
         $stage('bucket');
-        foreach (app(\App\Lib\Cloud\Spaces::class)->remove($this->site((int) $operation->site_id)) as $line) {
+        foreach (app(Spaces::class)->remove($this->site((int) $operation->site_id)) as $line) {
             $log('spaces', $line);
         }
 
@@ -3184,10 +3230,10 @@ final class OperationRunner
     {
         $stage('destroy');
         $meta = json_decode((string) $operation->meta, true) ?: [];
-        $cluster = app(\App\Lib\Resources\ResourceManager::class)->findById((int) $meta['cluster']) ?? throw new RuntimeException('The cluster is gone.');
-        $adopted = \App\Lib\Cloud\DatabaseClusters::isAdopted($cluster);
-        $own = \App\Lib\Cloud\DatabaseServers::isOwnServer($cluster);
-        app(\App\Lib\Cloud\DatabaseClusters::class)->destroy($cluster);
+        $cluster = app(ResourceManager::class)->findById((int) $meta['cluster']) ?? throw new RuntimeException('The cluster is gone.');
+        $adopted = DatabaseClusters::isAdopted($cluster);
+        $own = DatabaseServers::isOwnServer($cluster);
+        app(DatabaseClusters::class)->destroy($cluster);
         $log('cluster', match (true) {
             $own => "{$cluster->slug} removed; your server and the database on it are untouched, only Unharbored's agent is gone",
             $adopted => "{$cluster->slug} forgotten; the cluster and its data are untouched at DigitalOcean",
@@ -3202,8 +3248,8 @@ final class OperationRunner
     {
         $stage('reissue');
         $meta = json_decode((string) $operation->meta, true) ?: [];
-        $cluster = app(\App\Lib\Resources\ResourceManager::class)->findById((int) $meta['cluster']) ?? throw new RuntimeException('The cluster is gone.');
-        app(\App\Lib\Cloud\DatabaseServers::class)->reissue($cluster, $meta['address'] ?: null, $log);
+        $cluster = app(ResourceManager::class)->findById((int) $meta['cluster']) ?? throw new RuntimeException('The cluster is gone.');
+        app(DatabaseServers::class)->reissue($cluster, $meta['address'] ?: null, $log);
 
         return [];
     }
@@ -3267,25 +3313,25 @@ final class OperationRunner
         // it does, nothing can be installed. Waiting releases the worker.
         if (! $this->gateway->isConnected($operation->node_id)) {
             $since = $this->operations->stageStartedAt($id, 'enroll');
-            if ($since !== null && now()->greaterThan(\Illuminate\Support\Carbon::parse($since)->addMinutes(10))) {
+            if ($since !== null && now()->greaterThan(Carbon::parse($since)->addMinutes(10))) {
                 throw new RuntimeException("{$operation->node_id} did not connect within ten minutes. Read /var/log/cloud-init-output.log on the Droplet.");
             }
-            throw new OperationWaiting();
+            throw new OperationWaiting;
         }
         $log('agent', "{$operation->node_id} connected");
         if (($meta['spec']['role'] ?? null) === 'ingress') {
             $stage('ingress');
             $this->applyIngress($operation->organization_id, $operation->node_id, $log);
             DB::table('nodes')->where('node_id', $operation->node_id)->update(['role' => 'ingress', 'updated_at' => now()]);
-            app(\App\Lib\Providers\Incus\Ingress::class)->queueSync($operation->organization_id, 'ingress ready', 'system');
+            app(Ingress::class)->queueSync($operation->organization_id, 'ingress ready', 'system');
 
             return [];
         }
-        if (($meta['spec']['role'] ?? null) === \App\Lib\Providers\Incus\IncusHost::ROLE) {
+        if (($meta['spec']['role'] ?? null) === IncusHost::ROLE) {
             return $this->installIncusHost($operation, $stage, $log);
         }
         if (array_key_exists('keys', $meta)) {
-            \App\Lib\Servers\SshKeys::choose($org, $operation->node_id, array_map('intval', $meta['keys']));
+            SshKeys::choose($org, $operation->node_id, array_map('intval', $meta['keys']));
             $log('keys', count($meta['keys']) === 0 ? 'no SSH key chosen: nobody can log in until one is added' : count($meta['keys']).' SSH key(s) chosen for the login user');
         }
 
@@ -3305,7 +3351,7 @@ final class OperationRunner
         $id = (int) $operation->id;
         $slug = (string) $meta['slug'];
         $region = (string) $meta['spec']['region'];
-        $images = app(\App\Lib\Cloud\BaseImages::class);
+        $images = app(BaseImages::class);
         $at = fn (string ...$stages): bool => in_array($this->operations->currentStage($id), [null, ...$stages], true);
 
         try {
@@ -3315,41 +3361,41 @@ final class OperationRunner
             if ($at('preflight', 'create', 'enroll')) {
                 if (! $this->gateway->isConnected($operation->node_id)) {
                     $since = $this->operations->stageStartedAt($id, 'enroll');
-                    if ($since !== null && now()->greaterThan(\Illuminate\Support\Carbon::parse($since)->addMinutes(10))) {
+                    if ($since !== null && now()->greaterThan(Carbon::parse($since)->addMinutes(10))) {
                         throw new RuntimeException("{$operation->node_id} did not connect within ten minutes.");
                     }
-                    throw new OperationWaiting();
+                    throw new OperationWaiting;
                 }
                 $this->installStack($operation, $stage, $log, 'stack');
             }
             if ($at('preflight', 'create', 'enroll', 'stack')) {
                 $stage('clean');
                 $result = $this->gateway->run($operation->organization_id, $operation->node_id, 'apply_recipe',
-                    ['spec' => \App\Lib\Cloud\BaseImages::generaliseRecipe()], timeoutSeconds: 30, reason: $operation->title);
+                    ['spec' => BaseImages::generaliseRecipe()], timeoutSeconds: 30, reason: $operation->title);
                 if (($result['status'] ?? null) !== 'succeeded') {
                     throw new RuntimeException((string) ($result['error'] ?? 'The builder could not be wiped.'));
                 }
-                app(\App\Lib\Servers\NodeRemoval::class)->revoke($this->node($operation->node_id), 'image builder');
+                app(NodeRemoval::class)->revoke($this->node($operation->node_id), 'image builder');
                 $log('image', 'agent, identity and cloud-init state removed; powering off; certificate revoked');
                 $stage('snapshot');
             }
 
-            $droplet = app(\App\Lib\Resources\ResourceManager::class)->find($operation->organization_id, 'server', $slug)
+            $droplet = app(ResourceManager::class)->find($operation->organization_id, 'server', $slug)
                 ?? throw new RuntimeException("No droplet {$slug}.");
             if ($at('snapshot')) {
                 $image = $images->snapshot($operation->organization_id, $slug, (string) $droplet->externalId, $region);
                 if ($image === null) {
                     $since = $this->operations->stageStartedAt($id, 'snapshot');
-                    if ($since !== null && now()->greaterThan(\Illuminate\Support\Carbon::parse($since)->addHour())) {
+                    if ($since !== null && now()->greaterThan(Carbon::parse($since)->addHour())) {
                         throw new RuntimeException('The snapshot did not finish within an hour.');
                     }
-                    throw new OperationWaiting();
+                    throw new OperationWaiting;
                 }
                 $log('image', "snapshot {$image->externalId} ready");
                 $stage('publish');
             }
 
-            $image = app(\App\Lib\Resources\ResourceManager::class)->find($operation->organization_id, 'base_image', $slug)
+            $image = app(ResourceManager::class)->find($operation->organization_id, 'base_image', $slug)
                 ?? throw new RuntimeException("No image {$slug}.");
             foreach ($images->publish($image) as $line) {
                 $log('image', $line);
@@ -3368,18 +3414,18 @@ final class OperationRunner
 
     private function destroyBuilder(string $organizationId, string $slug, Closure $log): void
     {
-        $droplet = app(\App\Lib\Resources\ResourceManager::class)->find($organizationId, 'server', $slug);
-        if ($droplet === null || in_array($droplet->state, [\App\Lib\Resources\ResourceState::Deleted, \App\Lib\Resources\ResourceState::Deleting], true)) {
+        $droplet = app(ResourceManager::class)->find($organizationId, 'server', $slug);
+        if ($droplet === null || in_array($droplet->state, [ResourceState::Deleted, ResourceState::Deleting], true)) {
             return;
         }
         try {
-            app(\App\Lib\Cloud\ServerProvisioner::class)->destroy($droplet, \App\Lib\Audit\Actor::system('control-plane'));
+            app(ServerProvisioner::class)->destroy($droplet, Actor::system('control-plane'));
             $log('droplet', "builder {$droplet->externalId} destroyed");
         } catch (Throwable $e) {
             $log('error', "builder {$droplet->externalId} could not be destroyed and is still billed: {$e->getMessage()}");
         }
-        if (($node = DB::table('nodes')->where('node_id', app(\App\Lib\Cloud\ServerProvisioner::class)->nodeId($organizationId, $slug))->first()) !== null) {
-            app(\App\Lib\Servers\NodeRemoval::class)->revoke($node, 'image builder');
+        if (($node = DB::table('nodes')->where('node_id', app(ServerProvisioner::class)->nodeId($organizationId, $slug))->first()) !== null) {
+            app(NodeRemoval::class)->revoke($node, 'image builder');
         }
     }
 
@@ -3388,8 +3434,8 @@ final class OperationRunner
     {
         // Nothing is billed until every check passes.
         $stage('preflight');
-        $exit = \Illuminate\Support\Facades\Artisan::call('cloud:preflight', ['organization' => $org, '--provider' => (string) ($meta['spec']['provider'] ?? 'digitalocean')]);
-        foreach (preg_split('/\R/', trim(\Illuminate\Support\Facades\Artisan::output())) as $line) {
+        $exit = Artisan::call('cloud:preflight', ['organization' => $org, '--provider' => (string) ($meta['spec']['provider'] ?? 'digitalocean')]);
+        foreach (preg_split('/\R/', trim(Artisan::output())) as $line) {
             if (trim($line) !== '') {
                 $log('check', trim($line));
             }
@@ -3400,7 +3446,7 @@ final class OperationRunner
 
         $stage('create');
         $provider = (string) ($meta['spec']['provider'] ?? 'digitalocean');
-        $record = app(\App\Lib\Cloud\ServerProvisioner::class)->provision($org, (string) $meta['slug'], [
+        $record = app(ServerProvisioner::class)->provision($org, (string) $meta['slug'], [
             'provider' => $provider,
             'region' => (string) $meta['spec']['region'],
             'size' => (string) $meta['spec']['size'],
@@ -3487,7 +3533,7 @@ final class OperationRunner
     private function ordinaryNode(string $nodeId): object
     {
         $node = $this->node($nodeId);
-        if (\App\Lib\Providers\Incus\IncusHost::reserved($node->role ?? null)) {
+        if (IncusHost::reserved($node->role ?? null)) {
             throw new \InvalidArgumentException("{$nodeId} is an Incus host or its ingress: it has no server stack, firewall rules, PHP or containers to manage.");
         }
 

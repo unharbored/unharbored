@@ -70,7 +70,7 @@ final class SiteEnvController extends SiteSettingsBase
         Gate::authorize('edit');
         $version = $request->integer('version');
         try {
-            app(Sites::class)->restoreEnvVersion($this->row($site), $version);
+            app(Sites::class)->restoreEnvVersion($this->row($site), $version, $this->email());
         } catch (\InvalidArgumentException $e) {
             throw ValidationException::withMessages(['envText' => $e->getMessage()]);
         }
