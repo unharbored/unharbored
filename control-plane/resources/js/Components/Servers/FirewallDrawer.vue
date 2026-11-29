@@ -3,7 +3,7 @@ import Toggle from '../ui/Toggle.vue';
 import { reactive, watch } from 'vue';
 import { router } from '@inertiajs/vue3';
 import { serverUrl } from './api.js';
-import { check, note } from './serverActions.js';
+import { caption, check, note } from './serverActions.js';
 import Drawer from '../ui/Drawer.vue';
 import Field from '../ui/Field.vue';
 import FormError from '../ui/FormError.vue';
@@ -38,6 +38,20 @@ function save() {
         <Toggle v-model="fw.sshPrivate">SSH from the tailnet only <span :class="note">(replaces the SSH list)</span></Toggle>
         <label :class="check"><input v-model="fw.reach" type="checkbox"> I can already reach <span class="font-mono">{{ node.access.tailnet.address }}</span> from my own computer over the tailnet</label>
         <Toggle v-model="fw.webPrivate">Web ports from the tailnet only <span :class="note">(hides every application here from everyone outside the tailnet; replaces the web list)</span></Toggle>
+      </div>
+      <div class="flex flex-col gap-1.5">
+        <span :class="caption">What is open now, and why</span>
+        <span v-if="!node.access.firewall.enabled" :class="note">The firewall is off: every port something listens on is reachable by anyone.</span>
+        <table v-else class="w-full text-[13px]">
+          <tbody>
+            <tr v-for="(r, i) in node.access.firewall.open" :key="i" class="border-b border-line-soft align-top">
+              <td class="py-1 pr-3 font-mono">{{ r.port }}/{{ r.proto }}</td>
+              <td class="py-1 pr-3">{{ r.from === null ? 'anywhere' : r.from === 'tailnet' ? 'tailnet only' : r.from }}</td>
+              <td class="py-1 text-faint">{{ r.reason }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <span :class="note">Shows what is saved, not unsaved edits. Everything else incoming is denied, IPv4 and IPv6. A rule for an IPv4 address does not open IPv6. The agent needs no open port: it connects out.</span>
       </div>
       <FormError :message="errors.firewall" />
       <span :class="note">Containers are only ever reached through the web server. Docker publishes ports around this firewall, so every container port we publish is bound to 127.0.0.1 and ufw is not what keeps it private.</span>

@@ -152,7 +152,7 @@ final class ProviderKeys
     {
         $expiry = self::date($expiresAt);
         try {
-            $this->dns->connect($organizationId, $domain, trim($key), trim($secret));
+            $this->dns->connect($organizationId, $domain, trim($key), trim($secret), $actor);
         } catch (Throwable $e) {
             throw new InvalidArgumentException(mb_substr($e->getMessage(), 0, 240).' Nothing was changed.');
         }
@@ -161,10 +161,10 @@ final class ProviderKeys
     }
 
     /** Changes the domains the saved DNS key is used for, checking each with Spaceship first. Nothing changes if any is refused. */
-    public function setDnsDomains(string $organizationId, string $domains): void
+    public function setDnsDomains(string $organizationId, string $domains, ?Actor $actor = null): void
     {
         try {
-            $this->dns->setDomains($organizationId, $domains);
+            $this->dns->setDomains($organizationId, $domains, $actor);
         } catch (Throwable $e) {
             throw new InvalidArgumentException(mb_substr($e->getMessage(), 0, 240).' Nothing was changed.');
         }
@@ -221,7 +221,7 @@ final class ProviderKeys
         if ($kind === 'cloud') {
             $this->cloud->disconnect($organizationId, $actor);
         } else {
-            $this->dns->disconnect($organizationId);
+            $this->dns->disconnect($organizationId, $actor);
             DB::table('dns_credentials')->where('organization_id', $organizationId)->delete();
         }
     }

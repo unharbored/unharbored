@@ -6,6 +6,7 @@ namespace App\Lib\Providers\Custom;
 
 use App\Lib\Audit\Actor;
 use App\Lib\Audit\AuditLog;
+use App\Lib\Audit\Outcome;
 use App\Lib\Cloud\CloudInit;
 use App\Lib\Enrollment\EnrollmentService;
 use App\Lib\Operations\OperationRunner;
@@ -18,6 +19,7 @@ use InvalidArgumentException;
 use phpseclib3\Crypt\PublicKeyLoader;
 use RuntimeException;
 use SensitiveParameter;
+use Throwable;
 
 /**
  * Custom provisioning: log in as root (or a sudo user) once, install the agent,
@@ -88,7 +90,7 @@ final class SshAdoption
         if ($privateKey !== null) {
             try {
                 PublicKeyLoader::load($privateKey, ($passphrase ?? '') !== '' ? $passphrase : false);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 throw new InvalidArgumentException('key: that is not a private key, or the passphrase is wrong.');
             }
         }
@@ -169,10 +171,23 @@ final class SshAdoption
                 throw new RuntimeException('The installer failed on the server (exit '.$r['exit'].'). Its last lines are above.');
             }
             DB::table('ssh_adoptions')->where('id', $adoption->id)->update(['installed_at' => now(), 'updated_at' => now()]);
+            $this->recordOutcome($adoption, 'server.ssh_adopted', Outcome::Succeeded, ['fingerprint' => $fingerprint]);
+        } catch (Throwable $e) {
+            $this->recordOutcome($adoption, 'server.ssh_adoption_failed', Outcome::Failed, ['error' => mb_substr($e->getMessage(), 0, 300)]);
+
+            throw $e;
         } finally {
             $shell->disconnect();
             $this->discard($adoption);
         }
+    }
+
+    /** How an adoption ended, by whoever started it. Never the credential. @param array<string, mixed> $metadata */
+    private function recordOutcome(object $adoption, string $action, Outcome $outcome, array $metadata): void
+    {
+        $who = (string) DB::table('operations')->where('id', $adoption->operation_id)->value('actor');
+        $this->audit->record($adoption->organization_id, $who !== '' ? Actor::user($who) : Actor::system('ssh-adoption'), $action, $outcome, resourceType: 'node', resourceId: $adoption->node_id,
+            metadata: ['host' => $adoption->host, 'port' => (int) $adoption->port, 'user' => $adoption->ssh_user] + $metadata);
     }
 
     /**

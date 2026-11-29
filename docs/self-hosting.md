@@ -153,6 +153,22 @@ scripts/mgmt/artisan.sh backup:offsite org-1 --region=sfo3
 This creates a Spaces bucket (about $5/mo) and a key limited to it. Site
 databases are backed up nightly to it as well, 14 days kept.
 
+**Make the backup key write-only.** The key `backup:offsite` makes can also
+delete, so anyone who gets into the server could wipe the copies. The console
+warns ("The backup key can delete backups") until that is fixed. Do it on your
+own side, in the DigitalOcean console:
+
+1. Spaces Object Storage -> Access Keys -> Create Access Key.
+2. Choose "Limited Access", pick the backup bucket, and give it the
+   `Read/Write` permission only (not `Read/Write/Delete`). If you cannot get
+   write-only, turn on Object Lock for the bucket instead (any S3 service that
+   has it: Backblaze B2, AWS S3, Wasabi). Spaces has no Object Lock.
+3. Put the new key in the vault, replacing the old one, then delete the old key
+   in the console.
+4. Set a lifecycle rule on the bucket to expire objects after 14 days, since
+   the key can no longer delete old copies itself. A refused delete is not an
+   error for the nightly backup.
+
 **Previews.** Create a server for previews, then:
 
 ```bash
@@ -288,6 +304,221 @@ scripts/mgmt/deploy.sh          # uses $CM_MGMT
 Deploys copy the code, migrate and restart the worker; they never touch the
 database or `.env`. New agent versions: `scripts/mgmt/release-agent.sh`.
 
+## Building from source
+
+Everything is built from this repository with stock tools: Go (the version in
+`go.mod`), PHP 8.4 with Composer, and Node with npm. There is no prebuilt
+bundle and no separate build service; `scripts/mgmt/provision.sh` and
+`scripts/mgmt/deploy.sh` run the commands below for you.
+
+**The agent** (what runs on every server). From the repository root:
+
+```bash
+scripts/build-agent.sh
+```
+
+It builds `./cmd/agent` for `linux-amd64` and `linux-arm64` with
+`CGO_ENABLED=0 go build -ldflags "-s -w -X ...agentcore.Version=<commit>"`
+into `control-plane/storage/agent/cloud-manager-agent-<platform>`, and prints
+each file's size and sha256. That directory is what the control plane serves;
+it computes the checksum from the files there, so there is no checksum file to
+keep in sync. To publish the build to your management server, commit and run
+`scripts/mgmt/release-agent.sh` (it refuses to run with uncommitted changes
+under `cmd/` or `internal/`).
+
+**The gateway** (the agent-facing endpoint on the management server):
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false \
+  -ldflags "-s -w" -o gateway ./cmd/gateway
+```
+
+This is the command `scripts/mgmt/deploy.sh` runs; it compares the sha256 of
+the result with the installed `/usr/local/bin/gateway` and restarts the
+gateway only if they differ.
+
+**The console** (the Laravel app and its Vue front end), in `control-plane/`:
+
+```bash
+composer install --no-dev --optimize-autoloader
+npm ci && npm run build
+```
+
+`composer.lock` and `package-lock.json` pin every PHP and JavaScript
+dependency, so the same checkout installs the same versions. `npm run build`
+writes `public/build`, which is not in git.
+
+### Checking what you built
+
+Go builds of the gateway are reproducible with the flags above: the same
+checkout and Go version gives the same sha256 on every build. The agent
+embeds the commit in its version, so it is reproducible for the same commit
+and Go version.
+
+```bash
+sha256sum control-plane/storage/agent/cloud-manager-agent-linux-amd64
+curl -s https://agent.example.com/api/agent/linux-amd64/sha256
+```
+
+The second returns JSON with `sha256`, `bytes` and `version`. The sha256
+values must match. A server verifies its download against that checksum
+(embedded in the cloud-init the control plane generates) before it runs it.
+
+Auditing dependencies:
+
+```bash
+go list -m all                        # only the main module: no third-party Go code
+composer show --locked                # every PHP package in composer.lock
+npm ls --all | wc -l                  # the JavaScript tree, counted
+```
+
+### What was run
+
+On the author's machine, Go 1.25.6 on macOS: `go list -m all` printed only
+`github.com/unharbored/unharbored`. The gateway command above, built twice,
+gave the identical sha256 both times. The agent built for `linux/arm64` with
+the version flag. In `control-plane/`, `npm ci` and `npm run build`
+succeeded; `npm ls --all` printed 196 lines and `composer show --locked`
+132 (counts change as dependencies change). `composer validate` passed.
+Not run: `composer install`, `scripts/build-agent.sh` and the
+`/api/agent/<platform>/sha256` request (the repository has no served agent
+build and there is no running control plane in the checkout); the endpoint
+and its fields were read from `AgentDownloadController`.
+
+## If the control plane is down
+
+Your servers and the sites on them keep serving. nginx, PHP-FPM, supervisor
+workers, cron and the databases do not depend on the control plane; what you
+lose is the console, deploys, and the metrics and logs it collects. (Each
+agent keeps trying to reconnect; this part is by design in ADR 0001, and was
+not tested for this page.)
+
+### Getting in
+
+The platform holds no SSH key to your servers
+([ADR 0001](adr/0001-agent-not-ssh.md)): the agent connects out, nothing
+connects in. You log in with your own key as the login user (`cloudmgr` by default;
+it is recorded per server) and use `sudo`. The sudo password is generated
+by Unharbored and kept in its vault, so read it from the console before an
+outage, or keep a copy. If you do not have it, the other way in is the
+provider's own console or your provider root access (not verified here). Sites are owned by the `deploy` user:
+
+```bash
+ssh cloudmgr@<server ip>
+sudo -u deploy -i
+```
+
+The keys come from the team's SSH key list in the console and are written
+to the login user's `~/.ssh/authorized_keys`; adding one while the control
+plane is down means editing that file as root.
+
+### Where a site lives
+
+For a site called `myapp`, on each of its servers:
+
+```
+/home/deploy/myapp/
+  releases/<release id>/   one folder per deploy: <UTC timestamp>-<branch>
+  current -> /home/deploy/myapp/releases/<release id>   the live release
+  shared/.env              the site's environment file
+  shared/storage/          uploads, logs, framework caches
+```
+
+nginx serves from `current`. Every release links `.env` and `storage` to
+the files in `shared/`. If the site has a root folder inside the repository,
+the app is at `current/<that folder>`. The five newest releases are kept,
+plus the live one and its rollback target.
+
+### What a deploy does
+
+For a PHP site the control plane runs these steps as the `deploy` user, in
+this order. Nothing is switched until the release is built:
+
+1. Make sure the folders, deploy key, `shared/.env` and nginx config exist.
+2. Clone the branch into `releases/<id>`, using the site's deploy key (or a
+   token, or anonymously for a public repository).
+3. Create the framework folders in `shared/storage` if missing, and link
+   `.env` and `storage` from `shared/` into the release.
+4. Build, with the site's PHP version:
+   `composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader`,
+   then `php artisan migrate --force`, then `php artisan optimize`. (A site
+   with its own build commands runs those instead of `composer install`.)
+5. Activate: point a new symlink at the release and rename it over
+   `current`, which is atomic.
+6. Afterwards: write and load the site's supervisor programs, write the
+   scheduler cron entry, reload PHP-FPM, run `php artisan queue:restart`
+   (and again through the previous release), restart any other supervisor
+   programs the site has.
+7. Delete releases beyond the newest five.
+
+By hand, for a Laravel site with an existing `shared/` folder:
+
+```bash
+sudo -u deploy -i
+cd ~/myapp
+id=$(date -u +%Y%m%dT%H%M%SZ)-main
+git clone --branch main <repository url> releases/$id    # needs the deploy key or a token
+cd releases/$id
+rm -rf storage .env
+ln -s ~/myapp/shared/storage storage
+ln -s ~/myapp/shared/.env .env
+composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+php8.4 artisan migrate --force        # backwards-compatible migrations only
+php8.4 artisan optimize
+ln -s ~/myapp/releases/$id ~/myapp/.current.tmp
+mv -T ~/myapp/.current.tmp ~/myapp/current            # the swap
+php8.4 artisan queue:restart
+```
+
+Use your site's PHP version in place of `8.4` (`/usr/bin/php<version>`). The
+exact link layout the agent makes is in `internal/deploy/manager.go`. This
+sequence is assembled from the code, not run against a server. Not verified:
+whether `composer` needs `COMPOSER_HOME` or credentials for private packages
+(the control plane passes them from its own vault; on a server with private
+packages you have to supply your own `auth.json`). Reload PHP-FPM and
+supervisor as below afterwards.
+
+### Rolling back by hand
+
+A rollback is the same swap, pointed at the release before the current one.
+The agent picks the release folder immediately before the live one in name
+order (names start with a UTC timestamp), and repeated rollbacks keep moving
+backwards. It does not undo migrations.
+
+```bash
+sudo -u deploy -i
+cd ~/myapp
+readlink current                 # the live release
+ls releases                      # oldest first
+ln -s ~/myapp/releases/<previous id> .current.tmp
+mv -T .current.tmp current
+php8.4 artisan queue:restart     # run from ~/myapp/current
+```
+
+If a migration in the bad release changed the database in a way the old code
+cannot read, rolling back the code alone is not enough. When the control plane
+is back, its record of the live release may be out of date; not verified how
+it reconciles with a switch made by hand, so check Sites after it returns.
+
+### Restarting services
+
+Run as your login user with `sudo`. Names are what the code installs; the
+unit and program names were read, not tested on a live server.
+
+```bash
+sudo systemctl reload php8.4-fpm          # php<version>-fpm, the site's PHP version
+sudo nginx -t && sudo systemctl reload nginx
+sudo supervisorctl status                 # site programs are cm-<site>-worker, and so on
+sudo supervisorctl restart cm-myapp-worker:*
+sudo supervisorctl update                 # after editing /etc/supervisor/conf.d/cm-myapp.conf
+sudo systemctl restart cloud-manager-agent
+```
+
+On the management server itself the pieces are `cm-queue.service`,
+`cm-gateway.service` and nginx; see [management-server.md](management-server.md).
+Restarting the agent is the way to make a server reconnect once the control
+plane is back.
+
 ## What has been tested
 
 This run predates the Vue console and the team and provider changes; the
@@ -326,3 +557,28 @@ its own package updates, and setup stopped on apt's lock. It now waits.
 - **One management server.** If it is down, sites keep serving, but nothing
   can be deployed or changed until it is back:
   [management-server.md](management-server.md) has the rebuild.
+
+## Networking: IPv6, MTU and the firewall
+
+- **Firewall and IPv6.** The per-server firewall is ufw. Turning it on makes
+  sure `IPV6=yes` is set in `/etc/default/ufw`, so incoming IPv6 is denied by
+  the same default as IPv4. An allow-list entry that is an IPv4 address or
+  network opens IPv4 only; to allow an IPv6 source, list an IPv6 address. A
+  port with an empty list is open to anyone on both. The server's Firewall
+  panel lists every open port, who may reach it and why. The rules are only
+  checked by unit tests of the generated steps; they have not been tested
+  against a live server's IPv6 traffic.
+- **MTU.** Unharbored sets no MTU anywhere. Each agent connects out over TLS
+  to the gateway on port 9443 and the operating system's path MTU discovery
+  does the rest. If you use WireGuard or Tailscale, their MTU is yours to set
+  (WireGuard defaults to 1420, Tailscale to 1280). Behaviour with a lowered
+  MTU or a blocked ICMP "fragmentation needed" message is not tested here.
+  To check a server's path to the management server, run on the server
+  (Linux, fragmentation forbidden; add 28 to the largest size that works for
+  the MTU):
+
+  ```
+  ping -M do -s 1472 -c 3 <management-server-address>
+  ```
+
+  If that fails, lower `-s` until it passes. 1472 passing means a 1500 MTU.

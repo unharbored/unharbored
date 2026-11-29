@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace App\Lib\Alerts;
 
+use App\Lib\Cloud\ProviderKeys;
+use App\Lib\Cloud\Spaces;
 use App\Lib\Gateway\GatewayClient;
+use App\Lib\Sites\Heartbeats;
+use App\Lib\Sites\Sites;
 use App\Lib\Vault\Vault;
 use Illuminate\Http\Client\Factory as HttpFactory;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -117,7 +121,7 @@ final class Alerts
             if ($connected->has($node->node_id)) {
                 Cache::forget($since);
             } else {
-                $from = \Illuminate\Support\Carbon::parse(Cache::rememberForever($since, fn () => now()->toIso8601String()));
+                $from = Carbon::parse(Cache::rememberForever($since, fn () => now()->toIso8601String()));
                 if ($rules['offline_minutes'] > 0 && $from->lte(now()->subMinutes($rules['offline_minutes']))) {
                     $out["offline:{$node->node_id}"] = ['severity' => 'critical', 'title' => "{$name} is offline",
                         'detail' => 'Its agent has been disconnected since '.$from->utc()->format('H:i').' UTC.', 'link' => '/servers'];
@@ -158,14 +162,44 @@ final class Alerts
         if ($rules['certificate_days'] > 0) {
             $limit = now()->addDays($rules['certificate_days']);
             foreach (DB::table('sites')->where('organization_id', $organizationId)->whereNull('archived_at')->where('tls', true)->whereNotNull('cert_expires_at')->where('cert_expires_at', '<=', $limit)->get(['id', 'name', 'cert_expires_at']) as $site) {
-                $status = \App\Lib\Sites\Sites::certificateStatus($site->cert_expires_at);
+                $status = Sites::certificateStatus($site->cert_expires_at);
                 $out["certificate:{$site->id}"] = ['severity' => $status['days'] < 7 ? 'critical' : 'warning',
                     'title' => $status['days'] < 0 ? "{$site->name}'s certificate has expired" : "{$site->name}'s certificate expires soon",
                     'detail' => $status['label'].'.', 'link' => "/site?site={$site->id}"];
             }
         }
 
-        return $out + \App\Lib\Sites\Heartbeats::overdue($organizationId) + app(\App\Lib\Cloud\ProviderKeys::class)->alerts($organizationId);
+        $out += $this->backupKeyAlert($organizationId);
+
+        return $out + Heartbeats::overdue($organizationId) + app(ProviderKeys::class)->alerts($organizationId);
+    }
+
+    /**
+     * The off-box backup key should only write. Asked of the bucket once a day, not every minute.
+     *
+     * @return array<string, array{severity: string, title: string, detail: string, link: string}>
+     */
+    private function backupKeyAlert(string $organizationId): array
+    {
+        try {
+            $spaces = app(Spaces::class);
+            $target = $spaces->backupTarget();
+            if ($target === null || $target['organization'] !== $organizationId) {
+                return [];
+            }
+            $canDelete = Cache::get("alerts:backup-key:{$organizationId}");
+            if ($canDelete === null) {
+                $canDelete = $spaces->backupKeyCanDelete($target);
+                if ($canDelete !== null) {
+                    Cache::put("alerts:backup-key:{$organizationId}", $canDelete, now()->addDay());
+                }
+            }
+        } catch (Throwable) {
+            return [];
+        }
+
+        return $canDelete !== true ? [] : ['backup-key' => ['severity' => 'warning', 'title' => 'The backup key can delete backups',
+            'detail' => 'Create a write-only key for the backup bucket (or turn on object lock), so one break-in cannot wipe the backups. See docs/management-server.md.', 'link' => '/account']];
     }
 
     /**

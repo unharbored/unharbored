@@ -149,13 +149,13 @@ final class SiteBackups
      *
      * @param  Closure(string, string): void  $log
      */
-    public function restoreFromHost(stdClass $site, string $host, int $port, Closure $log): void
+    public function restoreFromHost(stdClass $site, string $host, int $port, Closure $log, ?Actor $actor = null): void
     {
         $engine = $this->engine($site);
         if (! in_array($engine, ['pgsql', 'mysql'], true) || ! preg_match('/^[a-z0-9.-]+$/i', $host)) {
             throw new InvalidArgumentException('Only a managed PostgreSQL or MySQL database restores to a point in time.');
         }
-        $this->load($site, $engine, "db://{$host}:{$port}", "{$host}:{$port}", $log);
+        $this->load($site, $engine, "db://{$host}:{$port}", "{$host}:{$port}", $log, $actor);
     }
 
     /**
@@ -166,7 +166,7 @@ final class SiteBackups
      *
      * @param  Closure(string, string): void  $log
      */
-    public function restore(stdClass $site, string $object, Closure $log): void
+    public function restore(stdClass $site, string $object, Closure $log, ?Actor $actor = null): void
     {
         if (! str_starts_with($object, self::prefix($site)) || str_contains($object, '..')) {
             throw new InvalidArgumentException('That backup is not one of this site\'s.');
@@ -176,7 +176,7 @@ final class SiteBackups
             throw new InvalidArgumentException("That backup is not a {$engine} dump; the site has changed database since.");
         }
 
-        $this->load($site, $engine, $this->spaces->backupUrl('GET', $object, ttl: Spaces::TRANSFER_TTL), basename($object), $log);
+        $this->load($site, $engine, $this->spaces->backupUrl('GET', $object, ttl: Spaces::TRANSFER_TTL), basename($object), $log, $actor);
     }
 
     /**
@@ -213,7 +213,7 @@ final class SiteBackups
     }
 
     /** @param  Closure(string, string): void  $log */
-    private function load(stdClass $site, string $engine, string $source, string $label, Closure $log): void
+    private function load(stdClass $site, string $engine, string $source, string $label, Closure $log, ?Actor $actor = null): void
     {
         $safety = $this->take($site, 'restore');
         $log('backup', "what is there now is kept as {$safety['object']}");
@@ -238,7 +238,7 @@ final class SiteBackups
             $log('up', $failed === [] ? 'maintenance mode off' : 'still in maintenance mode on '.implode(', ', $failed).': run php artisan up there');
         }
 
-        $this->audit->record($site->organization_id, Actor::system('control-plane'), 'site.restored', resourceType: 'site',
+        $this->audit->record($site->organization_id, $actor ?? Actor::system('control-plane'), 'site.restored', resourceType: 'site',
             resourceId: "{$site->node_id}/{$site->name}", metadata: ['from' => $label, 'safety' => $safety['object']]);
     }
 

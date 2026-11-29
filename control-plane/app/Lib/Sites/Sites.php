@@ -558,6 +558,8 @@ final class Sites
             action: 'site.env_updated',
             resourceType: 'site',
             resourceId: "{$site->node_id}/{$site->name}",
+            reason: mb_substr($reason, 0, 250),
+            metadata: self::envChanges($previous, $contents),
         );
     }
 
@@ -1697,7 +1699,7 @@ final class Sites
      * newest version, so it can be undone too. An injected version has nothing
      * to restore: Unharbored rewrites those values from the resources.
      */
-    public function restoreEnvVersion(stdClass $site, int $version): void
+    public function restoreEnvVersion(stdClass $site, int $version, ?string $by = null): void
     {
         $contents = DB::table('site_env_versions')->where('site_id', $site->id)->where('version', $version)->where('layer', 'custom')->exists()
             ? $this->vault->get($site->organization_id, self::envVersionSecret($site, $version))
@@ -1705,7 +1707,7 @@ final class Sites
         if ($contents === null) {
             throw new InvalidArgumentException("There is no version {$version} of {$site->name}'s .env.");
         }
-        $this->setEnv($site, $contents, "restored version {$version}");
+        $this->setEnv($site, $contents, "restored version {$version}".($by !== null ? " by {$by}" : ''));
     }
 
     private static function envVersionSecret(stdClass $site, int $version): string

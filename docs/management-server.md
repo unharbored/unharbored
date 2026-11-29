@@ -51,6 +51,36 @@ manager:
 ssh root@203.0.113.10 cat /srv/cloud-manager/control-plane/.env   # save it, privately
 ```
 
+## An audit copy a break-in cannot rewrite
+
+The audit log is hash chained, but someone with root on this box could rewrite the
+whole chain. A copy that has already left cannot be rewritten from here. Set one
+or both of these in the `.env`:
+
+- `AUDIT_EXPORT_URL`: a URL that takes a POST. Each batch is sent as JSON
+  `{"lines": [...], "text": "..."}`, one line per record.
+- `AUDIT_EXPORT_FILE`: a file on a mount this server can only append to.
+
+Then run `php artisan audit:export` from cron (every five minutes is fine). It sends
+only records it has not sent before and remembers where it got to in
+`storage/app/audit-export.json`; if a send fails nothing is marked as sent. Every
+line ends in `"chain"`, a SHA-256 of the previous line's chain and this line, so a
+changed, removed or reordered line is found by
+`php artisan audit:export --verify=<file>`. Keep what the receiver stores: the
+verify check needs the whole file, and it cannot see lines cut off the end, so
+compare the last `chain` with `storage/app/audit-export.json` when it matters.
+
+Records go out in the order they were written, across every team, and include
+the team id. Secrets are already redacted before they reach the log.
+
+## Off-box backup key
+
+The bucket key in the vault should only write, so one break-in cannot delete
+the backups. Create a write-only key (or turn on object lock) yourself: see
+"Make the backup key write-only" in `self-hosting.md`. The control plane checks
+once a day, with a delete of a made-up object name, and warns in the console if
+the key can delete.
+
 ## Rebuilding
 
 If the server is gone, fetch the newest snapshot from the Spaces bucket
