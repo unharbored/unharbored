@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strings"
 )
 
@@ -124,17 +125,24 @@ func (s *StepCommand) Apply(ctx context.Context) (Action, error) {
 	return ActionRun, nil
 }
 
-// StepPackage declares an apt package as installed.
-//
-// Only Debian and Ubuntu are supported, which matches the only base images
-// the platform provisions. Adding a second package manager before there is a
-// second distribution would be speculative.
+// StepPackage declares a package as installed: with apt on Debian and Ubuntu,
+// and with pkg on FreeBSD. Those are the two systems the platform runs on.
 type StepPackage struct {
 	StepID string
 	// Name is the package.
 	Name string
 	// Runner defaults to ExecRunner.
 	Runner CommandRunner
+	// OS is "freebsd" for pkg, anything else for apt. It defaults to the system the agent runs on.
+	OS string
+}
+
+// hostOS is the system a step runs on unless it is told otherwise (tests do).
+func hostOS(override string) string {
+	if override != "" {
+		return override
+	}
+	return runtime.GOOS
 }
 
 // ID implements Step.
@@ -150,8 +158,16 @@ func (s *StepPackage) runner() CommandRunner {
 	return ExecRunner{}
 }
 
-// installed reports whether dpkg considers the package installed.
+// installed reports whether the package manager considers the package installed.
 func (s *StepPackage) installed(ctx context.Context) (bool, error) {
+	if hostOS(s.OS) == "freebsd" {
+		// pkg info -e exits 0 for an installed package and 1 for one that is not.
+		_, code, err := s.runner().Run(ctx, "pkg", "info", "-e", s.Name)
+		if err != nil {
+			return false, fmt.Errorf("recipe: query package %s: %w", s.Name, err)
+		}
+		return code == 0, nil
+	}
 	out, code, err := s.runner().Run(ctx, "dpkg-query", "-W", "-f=${Status}", s.Name)
 	if err != nil {
 		return false, fmt.Errorf("recipe: query package %s: %w", s.Name, err)
@@ -187,12 +203,16 @@ func (s *StepPackage) Apply(ctx context.Context) (Action, error) {
 		return ActionNoop, nil
 	}
 
-	out, code, err := s.runner().Run(ctx, "apt-get", "install", "-y", "--no-install-recommends", s.Name)
+	manager, args := "apt-get", []string{"install", "-y", "--no-install-recommends", s.Name}
+	if hostOS(s.OS) == "freebsd" {
+		manager, args = "pkg", []string{"install", "-y", s.Name}
+	}
+	out, code, err := s.runner().Run(ctx, manager, args...)
 	if err != nil {
 		return "", fmt.Errorf("recipe: install %s: %w", s.Name, err)
 	}
 	if code != 0 {
-		return "", fmt.Errorf("recipe: apt-get install %s exited %d: %s", s.Name, code, strings.TrimSpace(out))
+		return "", fmt.Errorf("recipe: %s install %s exited %d: %s", manager, s.Name, code, strings.TrimSpace(out))
 	}
 	return ActionCreate, nil
 }
@@ -210,15 +230,17 @@ const (
 	ServiceReloaded ServiceState = "reloaded"
 )
 
-// StepService declares the state of a systemd unit.
+// StepService declares the state of a service: a systemd unit, or on FreeBSD an rc.d script.
 type StepService struct {
 	StepID string
-	// Unit is the systemd unit name, e.g. "nginx".
+	// Unit is the systemd unit name, or the rc.d script name on FreeBSD, e.g. "nginx".
 	Unit string
 	// State is the desired state.
 	State ServiceState
 	// Runner defaults to ExecRunner.
 	Runner CommandRunner
+	// OS is "freebsd" for service(8), anything else for systemd. It defaults to the system the agent runs on.
+	OS string
 }
 
 // ID implements Step.
@@ -237,6 +259,14 @@ func (s *StepService) runner() CommandRunner {
 }
 
 func (s *StepService) isActive(ctx context.Context) (bool, error) {
+	if hostOS(s.OS) == "freebsd" {
+		// onestatus works whether or not the service is enabled; it exits 0 only when it is running.
+		_, code, err := s.runner().Run(ctx, "service", s.Unit, "onestatus")
+		if err != nil {
+			return false, fmt.Errorf("recipe: query service %s: %w", s.Unit, err)
+		}
+		return code == 0, nil
+	}
 	_, code, err := s.runner().Run(ctx, "systemctl", "is-active", "--quiet", s.Unit)
 	if err != nil {
 		return false, fmt.Errorf("recipe: query service %s: %w", s.Unit, err)
@@ -283,6 +313,10 @@ func (s *StepService) Apply(ctx context.Context) (Action, error) {
 		return ActionNoop, nil
 	}
 
+	if hostOS(s.OS) == "freebsd" {
+		return action, s.applyFreeBSD(ctx)
+	}
+
 	var args []string
 	switch s.State {
 	case ServiceRunning:
@@ -301,4 +335,28 @@ func (s *StepService) Apply(ctx context.Context) (Action, error) {
 		return "", fmt.Errorf("recipe: systemctl %s exited %d: %s", strings.Join(args, " "), code, strings.TrimSpace(out))
 	}
 	return action, nil
+}
+
+// applyFreeBSD brings an rc.d service to the state: enabling it in rc.conf is what makes it start at boot, and
+// the "one" commands act whether or not it is enabled.
+func (s *StepService) applyFreeBSD(ctx context.Context) error {
+	var commands [][]string
+	switch s.State {
+	case ServiceRunning:
+		commands = [][]string{{s.Unit, "enable"}, {s.Unit, "onestart"}}
+	case ServiceStopped:
+		commands = [][]string{{s.Unit, "onestop"}, {s.Unit, "disable"}}
+	case ServiceReloaded:
+		commands = [][]string{{s.Unit, "onereload"}}
+	}
+	for _, args := range commands {
+		out, code, err := s.runner().Run(ctx, "service", args...)
+		if err != nil {
+			return fmt.Errorf("recipe: service %s: %w", strings.Join(args, " "), err)
+		}
+		if code != 0 {
+			return fmt.Errorf("recipe: service %s exited %d: %s", strings.Join(args, " "), code, strings.TrimSpace(out))
+		}
+	}
+	return nil
 }

@@ -105,6 +105,46 @@ final class ServerInstallTest extends TestCase
         $this->assertStringNotContainsString('hostname', strtolower(preg_replace('/server-name|hostname\)/', '', $script)), 'A server we did not create keeps its name.');
     }
 
+    public function test_a_freebsd_server_gets_a_plain_sh_script_with_fetch_and_an_rcd_service(): void
+    {
+        file_put_contents("{$this->dir}/cloud-manager-agent-freebsd-amd64", 'freebsd amd64 build');
+        file_put_contents("{$this->dir}/cloud-manager-agent-freebsd-arm64", 'freebsd arm64 build');
+        Queue::fake();
+        $issued = $this->app->make(ServerInstall::class)->issue('org-1', 'bsd-1', 'https://cp.example.com', 'matt@example.com', [], 'freebsd');
+
+        $this->assertMatchesRegularExpression("#^fetch -qo - 'https://cp\\.example\\.com/install/[0-9a-f]{48}\\?os=freebsd' \\| sh\$#", $issued['command']);
+        preg_match('#install/([0-9a-f]{48})#', $issued['command'], $m);
+        $script = $this->app->make(ServerInstall::class)->script($m[1], '203.0.113.9', 'freebsd');
+
+        $path = "{$this->dir}/install-bsd.sh";
+        file_put_contents($path, $script);
+        $syntax = new Process(['sh', '-n', $path]);
+        $syntax->run();
+        $this->assertTrue($syntax->isSuccessful(), "sh -n: {$syntax->getErrorOutput()}");
+
+        $this->assertStringStartsWith('#!/bin/sh', $script);
+        $this->assertStringNotContainsString('bash', $script);
+        $this->assertStringNotContainsString('curl', $script);
+        $this->assertStringContainsString(hash('sha256', 'freebsd amd64 build'), $script);
+        $this->assertStringContainsString(hash('sha256', 'freebsd arm64 build'), $script);
+        $this->assertStringContainsString('BEGIN CERTIFICATE', $script);
+        $this->assertStringContainsString('--ca-cert=/var/lib/cloud-manager/ca.crt', $script);
+        $this->assertStringContainsString('/usr/local/etc/rc.d/cloud_manager_agent', $script);
+        $this->assertStringContainsString('sysrc cloud_manager_agent_enable=YES', $script);
+        $this->assertStringContainsString('-server-name agent.example.com', $script);
+        $this->assertStringContainsString('already enrolled', $script);
+        $this->assertStringNotContainsString('{{', $script, 'Every placeholder was filled.');
+    }
+
+    public function test_the_install_route_serves_the_freebsd_script_only_when_asked(): void
+    {
+        file_put_contents("{$this->dir}/cloud-manager-agent-freebsd-amd64", 'a');
+        file_put_contents("{$this->dir}/cloud-manager-agent-freebsd-arm64", 'b');
+        $secret = $this->secret($this->issue());
+
+        $this->get("/install/{$secret}?os=freebsd")->assertOk()->assertSee('#!/bin/sh', false);
+    }
+
     public function test_a_link_works_once(): void
     {
         $secret = $this->secret($this->issue());
