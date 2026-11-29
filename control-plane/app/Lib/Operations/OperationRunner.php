@@ -33,6 +33,7 @@ use App\Lib\Scaling\ServerScaler;
 use App\Lib\Servers\AdminAccess;
 use App\Lib\Servers\AgentUpgrade;
 use App\Lib\Servers\Firewall;
+use App\Lib\Servers\FreebsdStack;
 use App\Lib\Servers\LocalServices;
 use App\Lib\Servers\NodeRemoval;
 use App\Lib\Servers\PhpSettings;
@@ -90,6 +91,9 @@ final class OperationRunner
     public function recordDeploy(int $siteId, string $trigger, string $actor, ?string $commit = null): int
     {
         $site = $this->site($siteId);
+        if (Runtimes::runtime($site) !== 'static') {
+            $this->refuseOnFreebsd((string) $site->node_id, 'A PHP, Laravel, Node or Go application');
+        }
         $now = gmdate('Ymd\THis\Z');
 
         return $this->operations->create(
@@ -203,6 +207,7 @@ final class OperationRunner
     /** Applies a server's saved firewall: ufw rules rebuilt from its allow-lists, or off. */
     public function queueFirewall(string $nodeId, string $trigger, string $actor): int
     {
+        $this->refuseOnFreebsd($nodeId, 'The firewall settings');
         $node = $this->ordinaryNode($nodeId);
 
         return $this->queue($this->operations->create($node->organization_id, 'firewall', "Apply the firewall on {$nodeId}", $trigger, $actor, ['apply'], nodeId: $nodeId));
@@ -436,6 +441,7 @@ final class OperationRunner
     /** Installs PostgreSQL, MySQL or Valkey on a server, listening on 127.0.0.1 only. */
     public function queueServiceInstall(string $nodeId, string $service, string $trigger, string $actor): int
     {
+        $this->refuseOnFreebsd($nodeId, 'Databases and other services');
         $node = $this->node($nodeId);
 
         return $this->queue($this->operations->create($node->organization_id, 'service_install', 'Install '.LocalServices::label($service).' on '.(strstr($nodeId, '.', true) ?: $nodeId),
@@ -501,6 +507,7 @@ final class OperationRunner
     /** Prepares a server for containers (Docker Engine). docs/specs/templates.md section 5. */
     public function queueServerContainers(string $nodeId, bool $acknowledgedSmall, string $trigger, string $actor, bool $dispatch = true): int
     {
+        $this->refuseOnFreebsd($nodeId, 'Containers');
         $node = $this->ordinaryNode($nodeId);
 
         return $this->queueIf($dispatch, $this->operations->create($node->organization_id, 'server_containers', 'Prepare '.(strstr($nodeId, '.', true) ?: $nodeId).' for containers', $trigger, $actor,
@@ -2223,6 +2230,9 @@ final class OperationRunner
     private function installStack(object $operation, Closure $stage, Closure $log, string $stageName = 'install'): array
     {
         $stage($stageName);
+        if (FreebsdStack::is($operation->node_id)) {
+            return $this->installFreebsdStack($operation, $log);
+        }
         $admin = app(AdminAccess::class)->forStack($operation->organization_id, $operation->node_id);
         // The release decides which PHP can be had, so it is read first.
         if (($os = $this->recordOsVersion($operation->organization_id, $operation->node_id)) !== null) {
@@ -2239,6 +2249,38 @@ final class OperationRunner
         }
         app(AdminAccess::class)->applied($operation->node_id);
         $this->recordPhpPatches($operation->organization_id, $operation->node_id);
+
+        return [];
+    }
+
+    /**
+     * A FreeBSD server: nginx, certbot, git and the pf firewall for static sites. No admin user, PHP or ufw.
+     *
+     * @return array<string, mixed>
+     */
+    private function installFreebsdStack(object $operation, Closure $log): array
+    {
+        $run = fn () => $this->gateway->run($operation->organization_id, $operation->node_id, 'apply_recipe',
+            ['spec' => (new FreebsdStack)->spec()], timeoutSeconds: 900, waitSeconds: 930, reason: $operation->title);
+        try {
+            $result = $run();
+        } catch (Throwable $e) {
+            // Switching pf on can stall the agent's own open connection. Every step is idempotent, so once the agent is back
+            // the recipe is run again, which reports the real result; if it never comes back, pf's own timer has undone the rules.
+            for ($i = 0; $i < 36 && ! $this->gateway->isConnected($operation->node_id); $i++) {
+                sleep(5);
+            }
+            if (! $this->gateway->isConnected($operation->node_id)) {
+                throw new RuntimeException('The server stopped answering while its firewall was switched on, and has not come back. The firewall change undoes itself within '.FreebsdStack::PF_GUARD_SECONDS.' seconds. '.$e->getMessage());
+            }
+            $result = $run();
+        }
+        foreach ($result['detail']['run']['steps'] ?? [] as $step) {
+            $log((string) $step['action'], (string) $step['description']);
+        }
+        if (($result['status'] ?? null) !== 'succeeded') {
+            throw new RuntimeException((string) ($result['error'] ?? 'The FreeBSD stack recipe failed.'));
+        }
 
         return [];
     }
@@ -3527,6 +3569,13 @@ final class OperationRunner
     private function node(string $nodeId): object
     {
         return DB::table('nodes')->where('node_id', $nodeId)->first() ?? throw new RuntimeException("No node {$nodeId}.");
+    }
+
+    private function refuseOnFreebsd(string $nodeId, string $what): void
+    {
+        if (($why = FreebsdStack::refusal($nodeId, $what)) !== null) {
+            throw new \InvalidArgumentException($why);
+        }
     }
 
     /** A node that takes the server stack: not an Incus host or its ingress, which run only what Unharbored put there. */

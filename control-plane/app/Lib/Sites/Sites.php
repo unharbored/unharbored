@@ -6,7 +6,13 @@ namespace App\Lib\Sites;
 
 use App\Lib\Audit\Actor;
 use App\Lib\Audit\AuditLog;
+use App\Lib\Auth\Projects;
+use App\Lib\Containers\AppRecipes;
+use App\Lib\Containers\ContainerApps;
 use App\Lib\Git\GitRepo;
+use App\Lib\Operations\Present;
+use App\Lib\Providers\Incus\Ingress;
+use App\Lib\Servers\ServerArchiving;
 use App\Lib\Servers\ServerStack;
 use App\Lib\Vault\Vault;
 use Cron\CronExpression;
@@ -58,7 +64,7 @@ final class Sites
         ?int $projectId = null,
     ): stdClass {
         self::validate($name, $domain, $repository, $branch);
-        \App\Lib\Servers\ServerArchiving::refuseIfNodeArchived($nodeId);
+        ServerArchiving::refuseIfNodeArchived($nodeId);
         if ($gitHostKey !== null && ! preg_match('/^\S+ (ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+) [A-Za-z0-9+\/=]+$/', trim($gitHostKey))) {
             throw new InvalidArgumentException('The SSH host key is not a known_hosts line.');
         }
@@ -68,7 +74,7 @@ final class Sites
         }
 
         // The one place an application row is made, so none can be without a project (Default unless one is asked for).
-        $projectId = \App\Lib\Auth\Projects::resolve($organizationId, $projectId);
+        $projectId = Projects::resolve($organizationId, $projectId);
 
         // An image application has no repository (null): no deploy key either, and every git path skips the row.
         $public = null;
@@ -724,7 +730,7 @@ final class Sites
      *
      * @return array{name: string, steps: list<array<string, mixed>>}
      */
-    public function uploadCertificateRecipe(stdClass $site, #[\SensitiveParameter] string $fullchain, #[\SensitiveParameter] string $key): array
+    public function uploadCertificateRecipe(stdClass $site, #[SensitiveParameter] string $fullchain, #[SensitiveParameter] string $key): array
     {
         $dir = self::customCertificateDir($site->domain);
         [$chainPath, $keyPath] = self::certificateFiles($site);
@@ -876,7 +882,7 @@ final class Sites
      */
     public function saveJob(stdClass $site, int $id, array $in): int
     {
-        \App\Lib\Containers\ContainerApps::refuse($site, 'scheduler');
+        ContainerApps::refuse($site, 'scheduler');
         $name = trim($in['name']);
         $command = trim($in['command']);
         if ($name === '' || mb_strlen($name) > 60) {
@@ -931,7 +937,7 @@ final class Sites
      */
     public function saveServerScript(stdClass $site, string $content, string $actor): int
     {
-        \App\Lib\Containers\ContainerApps::refuse($site, 'server script');
+        ContainerApps::refuse($site, 'server script');
         if (strlen($content) > self::SCRIPT_MAX + 1000 || str_contains($content, "\0")) {
             throw new InvalidArgumentException('The script is at most '.self::SCRIPT_MAX.' bytes of text.');
         }
@@ -971,7 +977,7 @@ final class Sites
     public function setScheduler(stdClass $site, bool $on): stdClass
     {
         if ($on) {
-            \App\Lib\Containers\ContainerApps::refuse($site, 'scheduler');
+            ContainerApps::refuse($site, 'scheduler');
         }
         DB::table('sites')->where('id', $site->id)->update(['scheduler' => $on]);
 
@@ -1142,6 +1148,7 @@ final class Sites
     public function certificateRecipe(stdClass $site, array $aliases = []): array
     {
         $names = array_merge(['-d', $site->domain], ...array_map(fn ($a) => ['-d', $a], $aliases));
+
         return ['name' => "certificate-{$site->name}", 'steps' => [[
             'id' => 'certbot',
             'type' => 'command',
@@ -1149,7 +1156,7 @@ final class Sites
             'args' => ['certonly', '--webroot', '-w', ServerStack::ACME_WEBROOT,
                 '--cert-name', $site->domain, ...$names,
                 '--non-interactive', '--agree-tos', '--register-unsafely-without-email',
-                '--deploy-hook', 'systemctl reload nginx'],
+                '--deploy-hook', ServerStack::NGINX_RELOAD_HOOK],
             'unless' => ['test', '-f', "/etc/letsencrypt/live/{$site->domain}/fullchain.pem"],
             'description' => "certificate for {$site->domain}",
         ]]];
@@ -1748,7 +1755,7 @@ final class Sites
      */
     public function setDaemon(stdClass $site, string $name, string $command, int $processes = 1, ?int $port = null, ?string $path = null, array $extra = []): stdClass
     {
-        \App\Lib\Containers\ContainerApps::refuse($site, 'background processes');
+        ContainerApps::refuse($site, 'background processes');
         if (! preg_match('/^[a-z0-9][a-z0-9-]{0,29}$/', $name) || in_array($name, ['worker', 'reverb'], true)) {
             throw new InvalidArgumentException('Daemon name must be lowercase letters, digits and dashes, and not "worker" or "reverb".');
         }
@@ -1847,7 +1854,7 @@ final class Sites
      */
     public function setRuntime(stdClass $site, string $runtime, array $changes = []): stdClass
     {
-        \App\Lib\Containers\ContainerApps::refuse($site, 'runtime');
+        ContainerApps::refuse($site, 'runtime');
         if ($runtime !== Runtimes::PHP && ! isset(Runtimes::PRESETS[$runtime])) {
             throw new InvalidArgumentException('Pick Laravel, Node, Go or a static site.');
         }
@@ -1917,7 +1924,7 @@ final class Sites
      */
     public function enableReverb(stdClass $site): stdClass
     {
-        \App\Lib\Containers\ContainerApps::refuse($site, 'reverb');
+        ContainerApps::refuse($site, 'reverb');
         $env = $this->env($site);
         $existing = static fn (string $key): ?string => preg_match('/^'.$key.'=(.+)$/m', $env, $m) ? trim($m[1]) : null;
         $port = (string) self::reverbPort($site);
@@ -2011,7 +2018,7 @@ final class Sites
     public function setWorkers(stdClass $site, int $workers): stdClass
     {
         if ($workers > 0) {
-            \App\Lib\Containers\ContainerApps::refuse($site, 'queue workers');
+            ContainerApps::refuse($site, 'queue workers');
         }
         if ($workers < 0 || $workers > 20) {
             throw new InvalidArgumentException('Workers must be between 0 and 20.');
@@ -2155,7 +2162,7 @@ final class Sites
         ];
 
         if (Runtimes::isContainer($site)) {
-            array_push($steps, ...\App\Lib\Containers\AppRecipes::removal($site->name, $keepData, \App\Lib\Containers\ContainerApps::imageIds($site)));
+            array_push($steps, ...AppRecipes::removal($site->name, $keepData, ContainerApps::imageIds($site)));
         }
 
         if (! $keepData) {
@@ -2281,10 +2288,10 @@ final class Sites
         }
         $op = DB::table('operations')->where('organization_id', $site->organization_id)->where('site_id', $site->id)
             ->where('kind', 'app_create')->where('status', 'running')->orderByDesc('id')->first();
-        if ($op === null || \App\Lib\Operations\Present::currentStage($op) !== 'access') {
+        if ($op === null || Present::currentStage($op) !== 'access') {
             return null;
         }
-        $repo = \App\Lib\Git\GitRepo::parse($site->repository);
+        $repo = GitRepo::parse($site->repository);
 
         return [
             'key' => trim((string) $site->deploy_key_public), 'host' => $repo->host, 'path' => $repo->path, 'operationId' => (int) $op->id, 'siteId' => (int) $site->id,
@@ -2335,7 +2342,7 @@ final class Sites
     public function forget(stdClass $site): void
     {
         foreach ([self::deployKeySecret(self::home($site), $site->name), 'git-webhook:'.self::home($site).':'.$site->name, self::envSecret(self::home($site), $site->name),
-            self::composerAuthSecret(self::home($site), $site->name), self::injectedSecret(self::home($site), $site->name), Previews::overridesSecret($site), \App\Lib\Containers\ContainerApps::registrySecret($site)] as $name) {
+            self::composerAuthSecret(self::home($site), $site->name), self::injectedSecret(self::home($site), $site->name), Previews::overridesSecret($site), ContainerApps::registrySecret($site)] as $name) {
             $this->vault->forget($site->organization_id, $name);
         }
         foreach (DB::table('site_env_versions')->where('site_id', $site->id)->pluck('version') as $version) {
@@ -2530,11 +2537,11 @@ CONF;
         // On an Incus host, visitors without IPv6 arrive through the host's ingress: HTTP with X-Forwarded-For, HTTPS
         // on its own port with a PROXY header. Only the ingress's address is believed, so nobody else can claim to be
         // someone. Direct IPv6 visitors keep using 80 and 443 as before.
-        $ingress = \App\Lib\Providers\Incus\Ingress::sourceFor($site);
+        $ingress = Ingress::sourceFor($site);
         $ingressTls = '';
         if ($ingress !== null) {
             $challenge .= "\n\n    set_real_ip_from {$ingress};\n    real_ip_header X-Forwarded-For;";
-            $ingressTls = "\n    listen [::]:".\App\Lib\Providers\Incus\Ingress::PROXY_PORT." ssl http2 proxy_protocol;\n    set_real_ip_from {$ingress};\n    real_ip_header proxy_protocol;";
+            $ingressTls = "\n    listen [::]:".Ingress::PROXY_PORT." ssl http2 proxy_protocol;\n    set_real_ip_from {$ingress};\n    real_ip_header proxy_protocol;";
         }
 
         // Behind a load balancer, HTTPS ends at the balancer and every server

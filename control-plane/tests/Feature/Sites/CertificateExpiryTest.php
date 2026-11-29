@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Tests\Feature\Sites;
 
 use App\Lib\Audit\AuditLog;
+use App\Lib\Auth\Roles;
 use App\Lib\Gateway\GatewayClient;
 use App\Lib\Operations\OperationRunner;
+use App\Lib\Servers\ServerStack;
 use App\Lib\Sites\Deployer;
 use App\Lib\Sites\Sites;
 use App\Lib\Vault\KeyManager;
@@ -45,7 +47,7 @@ final class CertificateExpiryTest extends TestCase
         $this->travelTo(now()->setDate(2026, 12, 13)->setTime(10, 0));
         DB::table('nodes')->insert(['node_id' => 'web-1.org-1', 'organization_id' => 'org-1', 'created_at' => now(), 'updated_at' => now()]);
 
-        $http = new HttpFactory();
+        $http = new HttpFactory;
         $http->fake(function (ClientRequest $r) use ($http) {
             $this->gateway[] = ['kind' => $r['kind'] ?? null, 'args' => $r['args'] ?? []];
             if (($r['args']['name'] ?? null) === 'certbot' && $this->failCertbot) {
@@ -57,7 +59,7 @@ final class CertificateExpiryTest extends TestCase
 
             return $http->response(['status' => 'succeeded', 'outcome_known' => true, 'detail' => ['output' => $this->output]]);
         });
-        $this->app->instance(GatewayClient::class, new GatewayClient('http://gw.test', 't', $http, new AuditLog()));
+        $this->app->instance(GatewayClient::class, new GatewayClient('http://gw.test', 't', $http, new AuditLog));
         $this->app->forgetInstance(Deployer::class);
         $this->app->forgetInstance(OperationRunner::class);
     }
@@ -73,7 +75,7 @@ final class CertificateExpiryTest extends TestCase
     public function test_openssl_end_dates_are_parsed_and_nonsense_is_not(): void
     {
         $this->assertSame('2027-02-12 10:00:00', Deployer::parseCertificateEnd("notAfter=Feb 12 10:00:00 2027 GMT\n")->format('Y-m-d H:i:s'));
-        $this->assertSame('2027-02-02 01:02:03', Deployer::parseCertificateEnd("notAfter=Feb  2 01:02:03 2027 GMT")->format('Y-m-d H:i:s'), 'openssl pads single-digit days.');
+        $this->assertSame('2027-02-02 01:02:03', Deployer::parseCertificateEnd('notAfter=Feb  2 01:02:03 2027 GMT')->format('Y-m-d H:i:s'), 'openssl pads single-digit days.');
         $this->assertNull(Deployer::parseCertificateEnd(''));
         $this->assertNull(Deployer::parseCertificateEnd('notAfter=tomorrow-ish'));
         $this->assertNull(Deployer::parseCertificateEnd('Could not open file'));
@@ -167,7 +169,7 @@ final class CertificateExpiryTest extends TestCase
         $this->assertSame('succeeded', $runner->run($id), (string) DB::table('operations')->where('id', $id)->value('error'));
         $execs = collect($this->gateway)->where('kind', 'exec')->values();
         $this->assertSame('certbot', $execs[0]['args']['name']);
-        $this->assertSame(['renew', '--cert-name', 'shop.example.com', '--force-renewal', '--no-random-sleep-on-renew', '--deploy-hook', 'systemctl reload nginx'], $execs[0]['args']['args']);
+        $this->assertSame(['renew', '--cert-name', 'shop.example.com', '--force-renewal', '--no-random-sleep-on-renew', '--deploy-hook', ServerStack::NGINX_RELOAD_HOOK], $execs[0]['args']['args']);
         $this->assertSame('openssl', $execs[1]['args']['name']);
         $this->assertStringStartsWith('2027-02-12', (string) DB::table('sites')->where('id', $site->id)->value('cert_expires_at'));
         $audit = DB::table('audit_records')->where('action', 'site.certificate_renewed')->first();
@@ -249,10 +251,10 @@ final class CertificateExpiryTest extends TestCase
 
     public function test_developers_and_above_may_renew(): void
     {
-        $this->assertFalse(\App\Lib\Auth\Roles::can(\App\Lib\Auth\Roles::VIEWER, 'deploy'));
-        $this->assertTrue(\App\Lib\Auth\Roles::can(\App\Lib\Auth\Roles::DEVELOPER, 'deploy'));
-        $this->assertTrue(\App\Lib\Auth\Roles::can(\App\Lib\Auth\Roles::MANAGER, 'deploy'));
-        $this->assertTrue(\App\Lib\Auth\Roles::can(\App\Lib\Auth\Roles::OWNER, 'deploy'));
+        $this->assertFalse(Roles::can(Roles::VIEWER, 'deploy'));
+        $this->assertTrue(Roles::can(Roles::DEVELOPER, 'deploy'));
+        $this->assertTrue(Roles::can(Roles::MANAGER, 'deploy'));
+        $this->assertTrue(Roles::can(Roles::OWNER, 'deploy'));
     }
 
     public function test_the_renew_button_shows_only_for_letsencrypt_https_and_queues_the_operation(): void
