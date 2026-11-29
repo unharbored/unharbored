@@ -280,6 +280,9 @@ desc="Unharbored agent"
 
 load_rc_config $name
 : ${cloud_manager_agent_enable:=NO}
+# daemon(8) starts the agent with rc's short PATH; recipe steps need the ports tree's directories (nginx, certbot, runuser).
+PATH=$PATH:/usr/local/sbin:/usr/local/bin
+export PATH
 
 pidfile=/var/run/${name}.pid
 command=/usr/sbin/daemon
