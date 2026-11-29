@@ -6,6 +6,8 @@ namespace Tests\Feature\Servers;
 
 use App\Lib\Servers\FreebsdStack;
 use App\Lib\Servers\ServerStack;
+use App\Lib\Sites\Runtimes;
+use App\Lib\Sites\Sites;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
@@ -19,6 +21,19 @@ final class FreebsdStackTest extends TestCase
     {
         DB::table('organizations')->insertOrIgnore(['id' => 'org-1', 'name' => 'Acme', 'created_at' => now(), 'updated_at' => now()]);
         DB::table('nodes')->insert(['node_id' => $id, 'organization_id' => 'org-1', 'os' => $os, 'created_at' => now(), 'updated_at' => now()]);
+    }
+
+    public function test_a_site_made_on_a_freebsd_server_is_a_static_site(): void
+    {
+        $this->node('bsd.org-1', 'freebsd');
+        $this->node('web.org-1', 'linux');
+        $sites = app(Sites::class);
+
+        $bsd = $sites->create('org-1', 'bsd.org-1', 'page', 'page.example.com', 'https://github.com/example/page.git');
+        $linux = $sites->create('org-1', 'web.org-1', 'app', 'app.example.com', 'https://github.com/example/app.git');
+
+        $this->assertSame('static', Runtimes::runtime($bsd));
+        $this->assertSame(Runtimes::PHP, Runtimes::runtime($linux));
     }
 
     public function test_the_recipe_installs_the_static_stack_with_pkg_names_and_no_linux_tools(): void
