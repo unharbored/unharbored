@@ -202,16 +202,12 @@ final class ServersController extends Controller
         return redirect()->route('servers')->with('status', "Removed stale entry {$node}.");
     }
 
-    /** Deletes the server and everything under it, as chosen on the review step; the server's name must be typed. */
+    /** Deletes the server and everything under it, as chosen on the review step; the review step is the confirmation. */
     public function delete(Request $request, string $node): SymfonyResponse
     {
         Gate::authorize('infrastructure');
         $this->mine($node);
-        $data = $request->validate(['confirm' => 'required|string', 'choices' => 'array', 'choices.*' => 'string']);
-        $name = strstr($node, '.', true) ?: $node;
-        if ($data['confirm'] !== $name) {
-            throw ValidationException::withMessages(['delete' => "Type {$name} exactly to confirm."]);
-        }
+        $data = $request->validate(['choices' => 'array', 'choices.*' => 'string']);
         try {
             $id = app(OperationRunner::class)->queueServerDelete($node, $data['choices'] ?? [], 'console', (string) $request->user()->email);
         } catch (\InvalidArgumentException $e) {

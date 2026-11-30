@@ -199,7 +199,7 @@ final class ServerArchivingTest extends TestCase
         $shop = $this->site('shop');
         $this->post('/servers/web-1.org-1/archive');
 
-        $this->post('/servers/web-1.org-1/delete', ['confirm' => 'web-1', 'choices' => ["app:{$shop->id}" => 'erase']])->assertSessionHasNoErrors();
+        $this->post('/servers/web-1.org-1/delete', ['choices' => ["app:{$shop->id}" => 'erase']])->assertSessionHasNoErrors();
 
         $this->assertSame(1, DB::table('operations')->where('kind', 'server_delete')->count());
     }
