@@ -22,6 +22,35 @@ Everything above is written by `scripts/mgmt/setup.sh`. Nothing on the
 server is configured by hand any more; if it differs from the script, the
 script is right.
 
+## Host security
+
+Part of `scripts/mgmt/setup.sh` (the "Firewall and SSH" section, in this
+repository). Setup installs and configures:
+
+- **ufw**: deny incoming; allow 22, 80, 443 and 9443 (the gateway's agent port).
+  Reverb, the gateway API and PHP listen on loopback only.
+- **SSH**: no password login, root by key only. Written to
+  `/etc/ssh/sshd_config.d/10-cloud-manager.conf`. Setup skips this, with a
+  warning, if `/root/.ssh/authorized_keys` is empty, and removes the file if
+  `sshd -t` rejects it.
+- **fail2ban** for sshd: 5 failures, 1 hour ban
+  (`/etc/fail2ban/jail.d/cloud-manager.local`).
+
+Safe to change: the ban time and retry count, and adding `ufw allow` lines
+for a new service. Must stay: the allow rules for 22, 80, 443 and 9443
+(removing 9443 disconnects every agent), allow-before-enable order,
+`PermitRootLogin prohibit-password` (`deploy.sh` logs in as root with a key),
+and the authorized_keys check. The cloud firewall `cm-mgmt-fw` is still a
+second layer; keep it.
+
+To apply or re-run, from your machine: `CP_HOST=... AGENT_HOST=...
+scripts/mgmt/provision.sh root@<ip>`. A second run changes nothing. Open a
+second SSH session first and keep it open until you have tested a new login.
+To check: `ufw status verbose`, `sshd -T | grep -i -E 'passwordauth|permitroot'`,
+`fail2ban-client status sshd`.
+
+Attach an SSH key when you create the server. A Hetzner server made without one comes up with an expired root password, so a key login is refused with "Password change required" and the setup cannot run.
+
 ## Deploying
 
 ```bash

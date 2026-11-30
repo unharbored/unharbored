@@ -53,7 +53,7 @@ export DEBIAN_FRONTEND=noninteractive
 if command -v cloud-init >/dev/null; then cloud-init status --wait >/dev/null 2>&1 || true; fi
 echo 'DPkg::Lock::Timeout "600";' > /etc/apt/apt.conf.d/90cloud-manager-lock-timeout
 apt-get update -qq
-apt-get install -y -qq software-properties-common curl ca-certificates unzip sqlite3 cron nginx certbot openssl >/dev/null
+apt-get install -y -qq software-properties-common curl ca-certificates unzip sqlite3 cron nginx certbot openssl ufw fail2ban >/dev/null
 # Command substitution rather than "| grep -q": under pipefail, grep -q
 # exiting early can kill the writer with SIGPIPE and fail the whole test.
 if [ -z "$(ls /etc/apt/sources.list.d/ | grep ondrej-ubuntu-php || true)" ]; then
@@ -74,6 +74,41 @@ fi
 if [ -n "$(dpkg -l | grep -E '^ii +php8\.3-' || true)" ]; then
   apt-get purge -y -qq 'php8.3-*' >/dev/null && apt-get autoremove -y -qq >/dev/null
 fi
+
+say "Firewall and SSH"
+# Order matters here: every allow rule goes in before ufw is switched on, and
+# sshd is only tightened once root has a key to log in with, so a re-run can
+# never lock the owner out. Cloud firewall cm-mgmt-fw stays as a second layer.
+# 22 ssh (plus any other port sshd listens on), 80 and 443 nginx, 9443 the
+# gateway's agent port. Reverb (9445), the gateway API (9444) and PHP stay on loopback.
+ufw default deny incoming >/dev/null
+ufw default allow outgoing >/dev/null
+for port in 22 $(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}') 80 443 9443; do
+  ufw allow "$port/tcp" >/dev/null
+done
+ufw --force enable >/dev/null
+
+# Refuse to turn passwords off unless root has a key: deploy.sh logs in as root.
+if [ -s /root/.ssh/authorized_keys ]; then
+  # 10- sorts before cloud-init's 50-cloud-init.conf, and sshd keeps the first value it reads.
+  printf '%s\n' '# Written by scripts/mgmt/setup.sh' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin prohibit-password' > /tmp/cm-sshd.conf
+  if ! cmp -s /tmp/cm-sshd.conf /etc/ssh/sshd_config.d/10-cloud-manager.conf; then
+    install -d /etc/ssh/sshd_config.d
+    install -m 0644 /tmp/cm-sshd.conf /etc/ssh/sshd_config.d/10-cloud-manager.conf
+    if sshd -t; then systemctl reload ssh 2>/dev/null || systemctl reload sshd; else rm -f /etc/ssh/sshd_config.d/10-cloud-manager.conf; echo "WARNING: sshd rejected the hardening file; removed it" >&2; fi
+  fi
+  rm -f /tmp/cm-sshd.conf
+else
+  echo "WARNING: /root/.ssh/authorized_keys is empty; SSH left as it was. Add your key, then re-run." >&2
+fi
+
+printf '%s\n' '# Written by scripts/mgmt/setup.sh' '[sshd]' 'enabled = true' 'backend = systemd' 'maxretry = 5' 'bantime = 1h' > /tmp/cm-jail.local
+if ! cmp -s /tmp/cm-jail.local /etc/fail2ban/jail.d/cloud-manager.local; then
+  install -m 0644 /tmp/cm-jail.local /etc/fail2ban/jail.d/cloud-manager.local
+  systemctl restart fail2ban
+fi
+rm -f /tmp/cm-jail.local
+systemctl enable --now fail2ban >/dev/null 2>&1
 
 say "Directories"
 install -d -m 0755 /etc/cloud-manager /var/www/acme
