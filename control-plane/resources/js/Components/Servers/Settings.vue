@@ -26,7 +26,6 @@ const archiveMessage = computed(() => {
 });
 
 const reviewing = ref(false);
-const typed = ref('');
 const choices = reactive({});
 const u = computed(() => props.underneath);
 const stuck = computed(() => (u.value?.blockers ?? []).length > 0);
@@ -36,12 +35,11 @@ function review() {
     for (const item of u.value.items) {
         if (item.choices.length > 0) choices[item.key] = item.choices[0].value;
     }
-    typed.value = '';
     reviewing.value = true;
 }
 
 function remove() {
-    router.post(serverUrl(n.value.id, 'delete'), { confirm: typed.value, choices: { ...choices } }, { preserveScroll: true });
+    router.post(serverUrl(n.value.id, 'delete'), { choices: { ...choices } }, { preserveScroll: true });
 }
 
 const set = 'flex flex-wrap items-center justify-between gap-4 border-b border-line-soft px-[18px] py-4 last:border-b-0';
@@ -130,9 +128,8 @@ const title = 'm-0 font-semibold text-ink-strong';
             <p v-for="line in u.summary.stops" :key="line" :class="note">Stops billing: {{ line }}</p>
             <p v-for="line in u.summary.keeps" :key="line" class="m-0 text-[13px] font-semibold text-failed">Keeps billing: {{ line }}</p>
           </div>
-          <Field :label="`Type ${u.server} to confirm`" v-slot="{ id }"><input :id="id" v-model="typed" autocomplete="off" spellcheck="false"></Field>
           <div class="flex gap-3">
-            <Btn small danger :disabled="stuck || typed !== u.server" @click="remove">Delete {{ u.server }}</Btn>
+            <Btn small danger :disabled="stuck" @click="remove">Delete {{ u.server }}</Btn>
             <Btn small @click="reviewing = false">Cancel</Btn>
           </div>
         </div>

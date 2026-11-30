@@ -287,11 +287,7 @@ final class ServerDeleteTest extends TestCase
             ->where('underneath.items.0.key', "app:{$shop->id}")
             ->where('underneath.items.0.name', 'shop'));
 
-        $this->postJson('/servers/web-9.org-1/delete', ['confirm' => 'wrong', 'choices' => ["app:{$shop->id}" => 'erase']])
-            ->assertStatus(422)->assertJsonValidationErrors('delete');
-        $this->assertSame(0, DB::table('operations')->where('kind', 'server_delete')->count());
-
-        $this->postJson('/servers/web-9.org-1/delete', ['confirm' => 'web-9', 'choices' => ["app:{$shop->id}" => 'erase']])->assertRedirectContains('/operation?operation=');
+        $this->postJson('/servers/web-9.org-1/delete', ['choices' => ["app:{$shop->id}" => 'erase']])->assertRedirectContains('/operation?operation=');
         $this->assertSame(1, DB::table('operations')->where('kind', 'server_delete')->count());
     }
 }
