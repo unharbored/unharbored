@@ -125,7 +125,7 @@ final class Underneath
         if ($providerMade) {
             $stops[] = "{$slug} at {$providerLabel} stops billing.";
         } else {
-            $keeps[] = "{$slug} keeps running and billing wherever it is hosted; it is not destroyed.";
+            $keeps[] = "{$slug} keeps running and billing".($node->hosted_at ? " at {$node->hosted_at}" : ' wherever it is hosted').'; it is not destroyed.';
         }
 
         return [

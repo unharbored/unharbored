@@ -56,7 +56,8 @@ const groups = computed(() => {
 });
 
 const money = (c) => (c.price === null || c.price === undefined ? '' : `~$${c.price}/mo`);
-const where = (c) => [c.providerLabel ?? 'Your own server', c.regionLabel ?? c.region].filter(Boolean);
+const handLabel = (c) => (c.hostedAt ? `${c.hostedAt} (connected by hand)` : 'Connected by hand');
+const where = (c) => [c.providerLabel ?? handLabel(c), c.regionLabel ?? c.region].filter(Boolean);
 
 async function post(url, message) {
     if (!(await confirm({ message, tone: 'danger' }))) {

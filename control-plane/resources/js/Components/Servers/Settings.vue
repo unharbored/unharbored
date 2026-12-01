@@ -13,6 +13,10 @@ import FormError from '../ui/FormError.vue';
 const props = defineProps({ node: Object, underneath: Object, errors: Object, unavailable: Boolean, readonly: Boolean, act: Function });
 const n = computed(() => props.node);
 const blockerLines = computed(() => [...new Set([...n.value.blockers, ...(n.value.stale ? [] : n.value.destroyBlockers)])]);
+const hostedAt = ref(props.node.compute.hostedAt ?? '');
+function saveHostedAt() {
+    router.post(serverUrl(n.value.id, 'hosted-at'), { hosted_at: hostedAt.value }, { preserveScroll: true });
+}
 const provider = computed(() => n.value.compute.providerLabel ?? 'the provider');
 
 const providerBill = computed(() => (n.value.compute.providerLabel
@@ -52,6 +56,13 @@ const title = 'm-0 font-semibold text-ink-strong';
       <div :class="set">
         <div><p :class="title">Server name</p><p :class="note">The name {{ n.name }} is fixed while applications run on it, and is used to identify it everywhere.</p></div>
         <span class="font-mono text-sm text-muted">{{ n.name }}</span>
+      </div>
+      <div v-if="!n.compute.providerLabel" :class="set">
+        <div><p :class="title">Hosted at</p><p :class="note">Unharbored did not create this server and will not destroy it. Say where it lives, so you can find it when you want it gone.</p></div>
+        <form class="flex items-center gap-2" @submit.prevent="saveHostedAt">
+          <input v-model="hostedAt" aria-label="Hosted at" maxlength="60" placeholder="Vultr" autocomplete="off">
+          <Btn small type="submit">Save</Btn>
+        </form>
       </div>
       <template v-if="!n.stale">
         <div :class="set">

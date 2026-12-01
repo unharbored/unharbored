@@ -146,6 +146,7 @@ Route::middleware(['auth', 'member', 'site-active'])->group(function () {
     Route::post('/servers/archives/{archive}/delete', [\App\Http\Controllers\ServersController::class, 'deleteArchive'])->whereNumber('archive')->name('servers.archive.delete');
     Route::post('/servers/{node}/disconnect', [\App\Http\Controllers\ServersController::class, 'disconnect'])->name('servers.disconnect');
     Route::post('/servers/{node}/archive', [\App\Http\Controllers\ServersController::class, 'archive'])->name('servers.archive');
+    Route::post('/servers/{node}/hosted-at', [\App\Http\Controllers\ServersController::class, 'hostedAt'])->name('servers.hosted-at');
     Route::post('/servers/{node}/restore', [\App\Http\Controllers\ServersController::class, 'restore'])->name('servers.restore');
     Route::post('/servers/{node}/remove-stale', [\App\Http\Controllers\ServersController::class, 'removeStale'])->name('servers.stale');
     Route::post('/servers/{node}/delete', [\App\Http\Controllers\ServersController::class, 'delete'])->name('servers.delete');

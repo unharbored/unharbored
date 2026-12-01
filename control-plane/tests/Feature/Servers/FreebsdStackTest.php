@@ -36,6 +36,20 @@ final class FreebsdStackTest extends TestCase
         $this->assertSame(Runtimes::PHP, Runtimes::runtime($linux));
     }
 
+    public function test_removing_a_site_from_a_freebsd_server_does_not_call_supervisor(): void
+    {
+        $this->node('bsd.org-1', 'freebsd');
+        $this->node('web.org-1', 'linux');
+        $sites = app(Sites::class);
+        $bsd = $sites->create('org-1', 'bsd.org-1', 'page', 'page.example.com', 'https://github.com/example/page.git');
+        $linux = $sites->create('org-1', 'web.org-1', 'app', 'app.example.com', 'https://github.com/example/app.git');
+
+        $ids = fn ($s) => array_column($sites->removalRecipe($s)['steps'], 'id');
+
+        $this->assertNotContains('supervisor-update', $ids($bsd));
+        $this->assertContains('supervisor-update', $ids($linux));
+    }
+
     public function test_the_recipe_installs_the_static_stack_with_pkg_names_and_no_linux_tools(): void
     {
         $spec = (new FreebsdStack)->spec();

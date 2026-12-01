@@ -55,7 +55,7 @@ const firewalling = ref(false);
 const consoling = ref(false);
 
 const c = computed(() => n.value.compute);
-const where = computed(() => [c.value.providerLabel ?? 'Your own server', c.value.regionLabel ?? c.value.region].filter(Boolean).join(' · '));
+const where = computed(() => [c.value.providerLabel ?? (c.value.hostedAt ? `${c.value.hostedAt} (connected by hand)` : 'Connected by hand'), c.value.regionLabel ?? c.value.region].filter(Boolean).join(' · '));
 const size = computed(() => [c.value.sizeLabel ?? c.value.size, c.value.price !== null ? `~$${c.value.price}/mo` : null].filter(Boolean).join(' · '));
 
 const consoleReady = computed(() => can.value.console && props.consoles.enabled && n.value.connected && n.value.sites.length > 0);
