@@ -2168,6 +2168,11 @@ final class Sites
             ['id' => 'scheduler', 'type' => 'absent', 'path' => "/etc/cron.d/cm-{$site->name}"],
         ];
 
+        // FreeBSD has no supervisor, so there is nothing to take the site out of.
+        if (FreebsdStack::is($site->node_id)) {
+            $steps = array_values(array_filter($steps, fn ($s) => ! in_array($s['id'], ['supervisor-conf', 'supervisor-update'], true)));
+        }
+
         if (Runtimes::isContainer($site)) {
             array_push($steps, ...AppRecipes::removal($site->name, $keepData, ContainerApps::imageIds($site)));
         }

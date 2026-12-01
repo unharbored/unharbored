@@ -179,6 +179,17 @@ final class ServersController extends Controller
         return back()->with('status', 'Archived. It keeps running; Unharbored no longer manages it.');
     }
 
+    /** Names where a server that Unharbored did not create is hosted. Only a label shown on its page. */
+    public function hostedAt(Request $request, string $node): RedirectResponse
+    {
+        Gate::authorize('infrastructure');
+        $this->mine($node);
+        $data = $request->validate(['hosted_at' => 'nullable|string|max:60']);
+        DB::table('nodes')->where('node_id', $node)->update(['hosted_at' => trim((string) ($data['hosted_at'] ?? '')) ?: null]);
+
+        return back()->with('status', 'Saved.');
+    }
+
     public function restore(Request $request, string $node): RedirectResponse
     {
         Gate::authorize('infrastructure');

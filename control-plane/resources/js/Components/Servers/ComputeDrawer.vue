@@ -12,7 +12,7 @@ const rowClass = 'flex justify-between gap-3 border-b border-line-soft py-2.5 te
 <template>
   <Drawer :open="open" title="Compute" :note="`The machine ${node.name} runs on.`" @close="emit('close')">
     <div>
-      <div :class="rowClass"><span class="text-muted">Provider</span><span>{{ node.compute.providerLabel ?? 'Your own server' }}</span></div>
+      <div :class="rowClass"><span class="text-muted">Provider</span><span>{{ node.compute.providerLabel ?? (node.compute.hostedAt ? `${node.compute.hostedAt} (connected by hand)` : 'Connected by hand') }}</span></div>
       <div :class="rowClass"><span class="text-muted">Region</span><span>{{ node.compute.regionLabel ?? node.compute.region ?? '—' }}</span></div>
       <div :class="rowClass"><span class="text-muted">Size</span><span class="font-mono">{{ node.compute.sizeLabel ?? node.compute.size ?? '—' }}</span></div>
       <div :class="rowClass"><span class="text-muted">Price</span><span class="font-mono">{{ node.compute.price ? 'about $' + node.compute.price + '/mo' : (node.compute.price === 0 ? 'none: your own hardware' : '—') }}</span></div>
