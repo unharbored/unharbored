@@ -26,7 +26,7 @@ use stdClass;
 use Tests\TestCase;
 
 /**
- * Applications that are not Laravel: a static site, Node, Go. What each builds, runs and serves.
+ * Applications that are not Laravel: a static site, Node, Go, Rust. What each builds, runs and serves.
  */
 final class RuntimesTest extends TestCase
 {
@@ -47,7 +47,7 @@ final class RuntimesTest extends TestCase
 
         $this->http = new HttpFactory;
         $this->http->fake(['gw.test/*' => function (Request $r) {
-            $this->calls[] = ['kind' => $r['kind'], 'spec' => $r['args']['spec'] ?? []];
+            $this->calls[] = ['kind' => $r['kind'], 'spec' => $r['args']['spec'] ?? [], 'timeout' => $r['timeout_seconds'] ?? null];
 
             return $this->http->response(['status' => 'succeeded', 'outcome_known' => true, 'detail' => ['output' => "abc123\n", 'current' => 'older', 'deleted' => []]]);
         }]);
@@ -224,6 +224,16 @@ final class RuntimesTest extends TestCase
         $this->assertStringNotContainsString('queue:work', $conf);
     }
 
+    public function test_a_health_check_set_to_off_is_not_waited_for(): void
+    {
+        $site = $this->site('rust', ['health' => 'off']);
+        $this->deployer()->deploy($site, now: '20261111T000000Z');
+
+        $after = $this->steps('after-switch-shop');
+        $this->assertArrayHasKey('restart-cm-shop-app', $after);
+        $this->assertArrayNotHasKey('health', $after, 'a WebSocket-only server answers no plain request');
+    }
+
     public function test_after_the_switch_the_process_restarts_and_is_waited_for_with_no_php_steps(): void
     {
         $site = $this->site('node');
@@ -231,6 +241,8 @@ final class RuntimesTest extends TestCase
 
         $after = $this->steps('after-switch-shop');
         $this->assertArrayHasKey('restart-cm-shop-app', $after);
+        $this->assertStringContainsString("supervisorctl restart 'cm-shop-app:*' || {", $after['restart-cm-shop-app']['args'][1]);
+        $this->assertStringContainsString("tail -n 40 '/var/log/cloud-manager/shop/app.log'", $after['restart-cm-shop-app']['args'][1], 'an application that will not start shows why');
         $this->assertArrayHasKey('health', $after);
         $this->assertStringContainsString('http://127.0.0.1:'.(4000 + $site->id).'/', $this->script($after['health']));
         foreach (['queue-restart', 'reload-php-fpm', 'scheduler'] as $php) {
@@ -248,6 +260,40 @@ final class RuntimesTest extends TestCase
         $conf = base64_decode($this->steps('after-switch-shop')['supervisor-conf']['content_b64']);
         $this->assertStringContainsString('go@latest', $conf);
         $this->assertStringContainsString("-- ./bin/app'", $conf);
+    }
+
+    public function test_rust_builds_with_cargo_and_runs_its_release_binary(): void
+    {
+        $site = $this->site('rust', ['start' => './target/release/shop-api']);
+        $this->deployer()->deploy($site, now: '20261111T000000Z');
+
+        $build = $this->steps('build');
+        $this->assertStringContainsString("install --yes 'rust@latest'", $this->script($build['toolchain']));
+        $this->assertStringContainsString("'rust@latest' -- sh -c", $this->script($build['build']));
+        $this->assertStringContainsString('cargo build --release', $this->script($build['build']));
+        $conf = base64_decode($this->steps('after-switch-shop')['supervisor-conf']['content_b64']);
+        $this->assertStringContainsString("-- ./target/release/shop-api'", $conf);
+        $this->assertStringNotContainsString('composer', json_encode($this->calls));
+    }
+
+    public function test_a_compiled_build_gets_an_hour_to_run(): void
+    {
+        $this->deployer()->deploy($this->site('rust'), now: '20261111T000000Z');
+        $build = array_values(array_filter($this->calls, fn ($c) => ($c['spec']['name'] ?? null) === 'build'));
+
+        $this->assertSame(3600, $build[0]['timeout']);
+    }
+
+    public function test_a_rust_application_that_builds_with_npm_gets_node_beside_rust(): void
+    {
+        $site = $this->site('rust', ['build' => "cargo build --release\nnpm run build", 'start' => 'env SERVER_PORT="$PORT" ./target/release/shop']);
+        $this->deployer()->deploy($site, now: '20261111T000000Z');
+
+        $build = $this->steps('build');
+        $this->assertStringContainsString("install --yes 'rust@latest' 'node@22'", $this->script($build['toolchain']));
+        $this->assertStringContainsString("'rust@latest' 'node@22' -- sh -c", $this->script($build['build']));
+        $conf = base64_decode($this->steps('after-switch-shop')['supervisor-conf']['content_b64']);
+        $this->assertStringContainsString('SERVER_PORT=', $conf);
     }
 
     public function test_a_release_command_runs_once_on_the_primary_before_the_switch(): void

@@ -1874,7 +1874,7 @@ final class Sites
     {
         ContainerApps::refuse($site, 'runtime');
         if ($runtime !== Runtimes::PHP && ! isset(Runtimes::PRESETS[$runtime])) {
-            throw new InvalidArgumentException('Pick Laravel, Node, Go or a static site.');
+            throw new InvalidArgumentException('Pick Laravel, Node, Go, Rust or a static site.');
         }
         $kept = $runtime === Runtimes::runtime($site) ? (json_decode((string) ($site->runtime_config ?? 'null'), true) ?: []) : [];
         $config = $runtime === Runtimes::PHP ? [] : array_replace($kept, Runtimes::validate($runtime, $changes));

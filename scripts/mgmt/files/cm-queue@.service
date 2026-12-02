@@ -1,0 +1,16 @@
+# Managed by scripts/mgmt/setup.sh and deploy.sh. One of the queue workers that run operations: deploys, installs,
+# upgrades. cm-queue.target starts three, so one long build (a Rust release can take most of an hour) does not hold up
+# every other operation; operations on one server still run one at a time (RunOperation's lock). --timeout outlasts
+# the longest operation's job timeout (RunOperation::$timeout).
+[Unit]
+Description=cloud-manager control plane queue worker %i
+After=network-online.target
+PartOf=cm-queue.target
+
+[Service]
+User=www-data
+Environment=HOME=/tmp
+WorkingDirectory=/srv/cloud-manager/control-plane
+ExecStart=/usr/bin/php artisan queue:work --timeout=4300 --tries=1 --sleep=2
+Restart=always
+RestartSec=3

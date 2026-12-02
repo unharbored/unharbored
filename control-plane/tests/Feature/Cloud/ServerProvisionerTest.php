@@ -258,7 +258,7 @@ final class ServerProvisionerTest extends TestCase
      * A 422 means DigitalOcean refused outright. Nothing was created, so this
      * is the cheap kind of failure and must be retryable.
      */
-    public function test_a_rejected_create_fails_cleanly_and_is_retryable(): void
+    public function test_a_rejected_create_fails_cleanly_and_frees_the_name(): void
     {
         $this->http->fake(['*' => $this->http->response(['message' => 'size is invalid'], 422)]);
 
@@ -269,11 +269,17 @@ final class ServerProvisionerTest extends TestCase
             $this->assertFalse($e->mayHaveCreatedResource);
         }
 
-        $resource = $this->resources->find('org-1', 'server', 'web-1');
+        // Nothing exists at the provider, so nothing is kept: the name can be used again, by a retry or a new server.
+        $this->assertNull($this->resources->find('org-1', 'server', 'web-1'));
+    }
 
-        $this->assertSame(ResourceState::Failed, $resource->state);
-        // Failed can go back to Provisioning, so a corrected request works.
-        $this->assertTrue($resource->state->canTransitionTo(ResourceState::Provisioning));
+    public function test_a_resource_that_may_exist_at_the_provider_is_never_forgotten(): void
+    {
+        $resource = $this->resources->declare('org-1', 'server', 'web-1');
+        $resource = $this->resources->recordExternalId($resource, '123');
+
+        $this->expectException(\LogicException::class);
+        $this->resources->forgetNeverCreated($resource);
     }
 
     /**

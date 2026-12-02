@@ -187,6 +187,30 @@ final class ServersPageTest extends TestCase
         $this->assertSame(['preflight', 'create', 'enroll', 'stack'], array_column(json_decode($op->stages, true), 'name'));
     }
 
+    public function test_a_name_the_provider_refused_can_be_used_again_and_a_real_servers_cannot(): void
+    {
+        $this->connectDigitalOcean();
+        Queue::fake();
+        $size = $this->props()['catalogs']['digitalocean']['size'];
+        foreach ([['web-2', 'failed', null], ['web-3', 'active', '123']] as [$slug, $state, $external]) {
+            DB::table('resources')->insert(['organization_id' => 'org-1', 'type' => 'server', 'provider' => 'digitalocean', 'slug' => $slug, 'state' => $state, 'desired_state' => 'active',
+                'external_id' => $external, 'idempotency_key' => $slug, 'state_entered_at' => now(), 'version' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        }
+
+        $this->post('/servers', ['name' => 'web-2', 'region' => 'sfo3', 'size' => $size])->assertSessionHasNoErrors();
+        $this->post('/servers', ['name' => 'web-3', 'region' => 'sfo3', 'size' => $size])->assertSessionHasErrors(['name' => 'There is already a server called web-3.']);
+    }
+
+    public function test_the_form_can_ask_whether_a_name_is_free_in_this_team(): void
+    {
+        DB::table('resources')->insert(['organization_id' => 'org-1', 'type' => 'server', 'provider' => 'digitalocean', 'slug' => 'web-3', 'state' => 'active', 'desired_state' => 'active',
+            'external_id' => '123', 'idempotency_key' => 'k', 'state_entered_at' => now(), 'version' => 1, 'created_at' => now(), 'updated_at' => now()]);
+
+        $this->getJson('/servers/name-check?name=web-9')->assertExactJson(['available' => true, 'message' => 'web-9 is free.']);
+        $this->getJson('/servers/name-check?name=web-3')->assertExactJson(['available' => false, 'message' => 'There is already a server called web-3.']);
+        $this->getJson('/servers/name-check?name=Web_3')->assertJson(['available' => false]);
+    }
+
     public function test_an_unlisted_region_is_refused(): void
     {
         $this->connectDigitalOcean();

@@ -6,6 +6,8 @@ namespace Tests\Feature\GitHub;
 
 use App\Lib\Audit\AuditLog;
 use App\Lib\GitHub\GitHub;
+use App\Lib\Operations\OperationRunner;
+use App\Lib\Operations\Operations;
 use App\Lib\Sites\Sites;
 use App\Lib\Vault\KeyManager;
 use App\Lib\Vault\LocalKeyManager;
@@ -17,6 +19,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Testing\TestResponse;
 use stdClass;
 use Tests\TestCase;
 
@@ -41,7 +44,7 @@ final class GitHubConnectionTest extends TestCase
             'control_plane.github_client_id' => 'Iv1.client', 'control_plane.github_client_secret' => 'shh']);
         $this->app->forgetInstance(KeyManager::class);
         $this->app->forgetInstance(Vault::class);
-        $this->http = new HttpFactory();
+        $this->http = new HttpFactory;
         $this->app->instance(HttpFactory::class, $this->http);
         $this->app->forgetInstance(GitHub::class);
 
@@ -52,12 +55,12 @@ final class GitHubConnectionTest extends TestCase
 
     private function github(): GitHub
     {
-        return new GitHub($this->http, $this->app->make(Vault::class), new AuditLog());
+        return new GitHub($this->http, $this->app->make(Vault::class), new AuditLog);
     }
 
     private function sites(): Sites
     {
-        return new Sites($this->app->make(Vault::class), new AuditLog());
+        return new Sites($this->app->make(Vault::class), new AuditLog);
     }
 
     private function connect(): void
@@ -79,7 +82,7 @@ final class GitHubConnectionTest extends TestCase
         return DB::table('sites')->find($site->id);
     }
 
-    private function hook(stdClass $site, array $payload, string $event = 'push', ?string $secret = null): \Illuminate\Testing\TestResponse
+    private function hook(stdClass $site, array $payload, string $event = 'push', ?string $secret = null): TestResponse
     {
         $secret ??= $this->sites()->webhookSecret($site);
         $body = (string) json_encode($payload);
@@ -166,6 +169,26 @@ final class GitHubConnectionTest extends TestCase
         $this->assertNotNull(DB::table('sites')->find($site->id), 'The application stays.');
     }
 
+    public function test_disconnecting_revokes_only_this_teams_token_not_every_token_the_person_gave_the_app(): void
+    {
+        $this->connect();
+        $this->http->fake(['api.github.com/applications/*' => $this->http->response('', 204)]);
+
+        $this->actingAs($this->user)->delete('/account/github');
+
+        $this->http->assertSent(fn (Request $r) => $r->method() === 'DELETE' && str_ends_with($r->url(), '/applications/Iv1.client/token') && $r['access_token'] === 'gho_abc');
+        $this->http->assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/grant'));
+    }
+
+    public function test_a_token_github_no_longer_accepts_says_to_connect_again(): void
+    {
+        $this->connect();
+        $this->http->fake(['api.github.com/user/repos*' => $this->http->response(['message' => 'Bad credentials'], 401)]);
+
+        $this->expectExceptionMessage('GitHub no longer accepts this team\'s connection');
+        $this->github()->repositories('org-1');
+    }
+
     public function test_the_account_tab_shows_who_is_connected(): void
     {
         $this->connect();
@@ -209,7 +232,7 @@ final class GitHubConnectionTest extends TestCase
         $this->connect();
         $this->http->fake([
             'api.github.com/repos/Acme/Demo/keys' => $this->http->response(['id' => 1], 201),
-            'api.github.com/repos/Acme/Demo/hooks' => fn (Request $r) => $r->method() === 'GET' ? $this->http->response([], 200) : $this->http->response(['id' => 2], 201),
+            'api.github.com/repos/Acme/Demo/hooks*' => fn (Request $r) => $r->method() === 'GET' ? $this->http->response([], 200) : $this->http->response(['id' => 2], 201),
         ]);
         $site = $this->site();
 
@@ -249,7 +272,7 @@ final class GitHubConnectionTest extends TestCase
         $this->connect();
         $this->http->fake([
             'api.github.com/repos/Acme/Demo/keys' => $this->http->response(['id' => 1], 201),
-            'api.github.com/repos/Acme/Demo/hooks' => fn (Request $r) => $r->method() === 'GET' ? $this->http->response([], 200) : $this->http->response(['id' => 2], 201),
+            'api.github.com/repos/Acme/Demo/hooks*' => fn (Request $r) => $r->method() === 'GET' ? $this->http->response([], 200) : $this->http->response(['id' => 2], 201),
         ]);
         $site = $this->site();
 
@@ -299,12 +322,12 @@ final class GitHubConnectionTest extends TestCase
         $this->connect();
         $this->http->fake([
             'api.github.com/repos/Acme/Demo/keys' => $this->http->response(['id' => 1], 201),
-            'api.github.com/repos/Acme/Demo/hooks' => fn (Request $r) => $r->method() === 'GET' ? $this->http->response([], 200) : $this->http->response(['id' => 2], 201),
+            'api.github.com/repos/Acme/Demo/hooks*' => fn (Request $r) => $r->method() === 'GET' ? $this->http->response([], 200) : $this->http->response(['id' => 2], 201),
         ]);
         $site = $this->site();
-        $id = app(\App\Lib\Operations\Operations::class)->create('org-1', 'app_create', 'Create demo', 'console', 'me', ['access', 'deploy'], $site->id, meta: ["done" => [], "children" => [], "steps" => ["access", "deploy"]]);
+        $id = app(Operations::class)->create('org-1', 'app_create', 'Create demo', 'console', 'me', ['access', 'deploy'], $site->id, meta: ['done' => [], 'children' => [], 'steps' => ['access', 'deploy']]);
 
-        app(\App\Lib\Operations\OperationRunner::class)->run($id);
+        app(OperationRunner::class)->run($id);
 
         $this->http->assertSent(fn (Request $r) => str_ends_with($r->url(), '/keys'));
         $this->assertTrue(json_decode((string) DB::table('operations')->find($id)->meta, true)['github_tried']);

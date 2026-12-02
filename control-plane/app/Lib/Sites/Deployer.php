@@ -50,6 +50,9 @@ final class Deployer
 {
     private const BUILD_TIMEOUT = 900;
 
+    /** A compiled language's build: a Rust release from scratch can take most of an hour on a small server. */
+    private const LONG_BUILD_TIMEOUT = 3600;
+
     /** Seconds a server setup script may run. */
     private const SCRIPT_TIMEOUT = 900;
 
@@ -166,7 +169,7 @@ final class Deployer
             $php = $upload ? '' : (Runtimes::has($site, 'composer') ? $this->fitPhp($site, Sites::appDir($site, $path), Sites::phpVersion($site)) : Sites::phpVersion($site));
             // Nothing to build from uploaded files: they are served as they were saved.
             foreach ($upload ? [] : $builders as $node) {
-                $this->recipe($this->at($site, $node), ! Runtimes::has($site, 'composer') ? Runtimes::buildRecipe($site, Sites::appDir($site, $path), $node === $site->node_id) : $this->buildRecipe(Sites::appDir($site, $path), migrate: $node === $site->node_id && $this->migrates($site), seeder: $node === $site->node_id ? $this->seeder($site) : null, php: $php, composerHome: $this->sites->hasComposerAuth($site) ? Sites::composerHome($site) : null, scriptOf: $site), self::BUILD_TIMEOUT);
+                $this->recipe($this->at($site, $node), ! Runtimes::has($site, 'composer') ? Runtimes::buildRecipe($site, Sites::appDir($site, $path), $node === $site->node_id) : $this->buildRecipe(Sites::appDir($site, $path), migrate: $node === $site->node_id && $this->migrates($site), seeder: $node === $site->node_id ? $this->seeder($site) : null, php: $php, composerHome: $this->sites->hasComposerAuth($site) ? Sites::composerHome($site) : null, scriptOf: $site), Runtimes::has($site, 'composer') ? self::BUILD_TIMEOUT : self::LONG_BUILD_TIMEOUT);
             }
             if ($artifact !== null) {
                 $this->ship($site, $nodes, $path, $releaseId, $artifact);
@@ -349,6 +352,16 @@ final class Deployer
         return $this;
     }
 
+    /** The operation a deploy runs for: what its commands print while they run is added to that operation's log. */
+    private ?int $operationId = null;
+
+    public function forOperation(?int $operationId): static
+    {
+        $this->operationId = $operationId;
+
+        return $this;
+    }
+
     /** The saved version of an upload site the next deploy puts live, in place of the newest. */
     private ?stdClass $version = null;
 
@@ -488,7 +501,9 @@ final class Deployer
         if (! Runtimes::has($site, 'fpm')) {
             foreach ($programs as $program) {
                 if ($program['restart']) {
-                    $steps[] = ['id' => "restart-{$program['name']}", 'type' => 'command', 'name' => 'supervisorctl', 'args' => ['restart', "{$program['name']}:*"],
+                    // An application that exits as it starts leaves only "spawn error": its own last lines say why.
+                    $steps[] = ['id' => "restart-{$program['name']}", 'type' => 'command', 'name' => 'sh',
+                        'args' => ['-c', 'supervisorctl restart '.escapeshellarg("{$program['name']}:*").' || { '.Runtimes::logTail($site).'; exit 1; }'],
                         'description' => "{$program['name']} restarts onto the live release"];
                 }
             }
@@ -1904,6 +1919,7 @@ CONF;
             timeoutSeconds: $timeout,
             waitSeconds: $timeout !== null ? $timeout + 30 : null,
             reason: "Deploy {$site->name}",
+            logTo: $this->operationId !== null ? "operation:{$this->operationId}" : null,
         );
 
         if (($result['status'] ?? null) !== 'succeeded') {

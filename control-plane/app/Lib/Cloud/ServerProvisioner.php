@@ -121,14 +121,8 @@ final class ServerProvisioner
                 hostname: $slug,
             );
         } catch (Throwable $e) {
-            // Nothing was created, so this is the cheap kind of failure.
-            $this->resources->transition(
-                $resource,
-                ResourceState::Failed,
-                reason: 'Could not prepare bootstrap',
-                error: $e->getMessage(),
-                actor: $actor,
-            );
+            // Nothing was created, so this is the cheap kind of failure, and the name is free again.
+            $this->resources->forgetNeverCreated($resource);
 
             throw new ProvisioningFailed(
                 'Could not prepare the node bootstrap: '.$e->getMessage(),
@@ -170,13 +164,8 @@ final class ServerProvisioner
                 previous: $e,
             );
         } catch (Rejected $e) {
-            $this->resources->transition(
-                $resource,
-                ResourceState::Failed,
-                reason: $provider->label().' refused the create',
-                error: $e->getMessage(),
-                actor: $actor,
-            );
+            // Refused, so nothing exists at the provider: the name is free again. The operation keeps the reason.
+            $this->resources->forgetNeverCreated($resource);
 
             throw new ProvisioningFailed(
                 'Server creation failed: '.$e->getMessage(),

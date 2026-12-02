@@ -67,15 +67,24 @@ func (a *Agent) execute(ctx context.Context, session *transport.Session, env *pr
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// Any command but cancel_running itself can be stopped by one.
+	stopCtx, stop := context.WithCancelCause(runCtx)
+	defer stop(nil)
+	if cmd.Kind != protocol.CommandCancelRunning {
+		defer a.running.add(stop)()
+	}
 
 	start := time.Now()
-	detail, err := a.dispatch(runCtx, session, env, cmd)
+	detail, err := a.dispatch(stopCtx, session, env, cmd)
 	result := protocol.Result{DurationMS: time.Since(start).Milliseconds()}
 
 	switch {
 	case err == nil:
 		result.Status = protocol.StatusSucceeded
 		result.Detail = detail
+	case errors.Is(context.Cause(stopCtx), errStoppedOnRequest):
+		result.Status = protocol.StatusCancelled
+		result.Error = errStoppedOnRequest.Error()
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
 		result.Status = protocol.StatusTimedOut
 		result.Error = fmt.Sprintf("command exceeded %s", timeout)
@@ -96,6 +105,8 @@ func (a *Agent) execute(ctx context.Context, session *transport.Session, env *pr
 // dispatch selects a handler and returns its detail payload.
 func (a *Agent) dispatch(ctx context.Context, session *transport.Session, env *protocol.Envelope, cmd protocol.Command) (json.RawMessage, error) {
 	switch cmd.Kind {
+	case protocol.CommandCancelRunning:
+		return json.Marshal(map[string]int{"stopped": a.running.stopAll(errStoppedOnRequest)})
 	case protocol.CommandApplyRecipe:
 		return a.applyRecipe(ctx, session, env, cmd.Args)
 	case protocol.CommandDeploy:
@@ -119,7 +130,21 @@ func (a *Agent) applyRecipe(ctx context.Context, session *transport.Session, env
 		return nil, fmt.Errorf("agentcore: decode apply_recipe args: %w", err)
 	}
 
-	rec, err := in.Spec.Build(recipe.ExecRunner{})
+	// Stream each step as it completes so the dashboard shows progress rather
+	// than a spinner followed by a wall of text, and what each command prints
+	// while it runs, in batches, so a long build can be followed.
+	var seq int
+	var seqMu sync.Mutex
+	output := newOutputBatcher(time.Second, func(text string) {
+		seqMu.Lock()
+		n := seq
+		seq++
+		seqMu.Unlock()
+		a.sendProgress(session, env, protocol.StreamStdout, n, text)
+	})
+	defer output.close()
+
+	rec, err := in.Spec.Build(recipe.ExecRunner{OnLine: output.add})
 	if err != nil {
 		return nil, err
 	}
@@ -127,11 +152,9 @@ func (a *Agent) applyRecipe(ctx context.Context, session *transport.Session, env
 	runner := recipe.NewRunner()
 	runner.DryRun = in.DryRun
 
-	// Stream each step as it completes so the dashboard shows progress rather
-	// than a spinner followed by a wall of text.
-	var seq int
-	var seqMu sync.Mutex
 	runner.OnStep = func(res recipe.StepResult) {
+		// What the step printed goes out before the line saying it finished.
+		output.flush()
 		seqMu.Lock()
 		n := seq
 		seq++

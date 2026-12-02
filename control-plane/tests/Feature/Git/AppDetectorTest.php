@@ -53,6 +53,42 @@ final class AppDetectorTest extends TestCase
         $this->assertSame([], $this->inspect(['go.mod' => "module acme/api\n"])['config']);
     }
 
+    public function test_rust_is_read_from_cargo_toml_with_the_binary_to_start(): void
+    {
+        $app = $this->inspect(['Cargo.toml' => "[package]\nname = \"shop-api\"\nversion = \"0.1.0\"\n\n[dependencies]\naxum = \"0.8\"\n", 'src/main.rs' => 'fn main() {}']);
+        $this->assertSame(['rust', 'Rust · shop-api'], [$app['runtime'], $app['label']]);
+        $this->assertSame(['start' => './target/release/shop-api'], $app['config']);
+
+        $bin = $this->inspect(['Cargo.toml' => "[package]\nname = \"shop\"\n\n[[bin]]\nname = \"server\"\npath = \"src/server.rs\"\n"]);
+        $this->assertSame(['start' => './target/release/server'], $bin['config']);
+
+        $chosen = $this->inspect(['Cargo.toml' => "[package]\nname = \"shop\"\ndefault-run = \"web\"\n\n[[bin]]\nname = \"web\"\n\n[[bin]]\nname = \"worker\"\n"]);
+        $this->assertSame(['start' => './target/release/web'], $chosen['config']);
+    }
+
+    public function test_laravel_rust_is_set_up_to_listen_migrate_and_build_its_front_end(): void
+    {
+        $app = $this->inspect([
+            'Cargo.toml' => "[package]\nname = \"example-app\"\n\n[dependencies]\nlaravel = { version = \"0.4\", features = [\"postgres\"] }\n",
+            'src/main.rs' => 'fn main() {}', 'package.json' => '{"scripts":{"build":"vite build"}}',
+        ]);
+
+        $this->assertSame(['rust', 'Laravel Rust · example-app'], [$app['runtime'], $app['label']]);
+        $this->assertSame('env SERVER_PORT="$PORT" ./target/release/example-app', $app['config']['start']);
+        $this->assertSame('./target/release/example-app migrate --force', $app['config']['release']);
+        $this->assertSame("cargo build --release\nnpm run build", $app['config']['build']);
+        $this->assertSame('/up', $app['config']['health']);
+    }
+
+    public function test_a_rust_library_or_workspace_is_not_run(): void
+    {
+        $library = $this->inspect(['Cargo.toml' => "[package]\nname = \"shop-core\"\n", 'src/lib.rs' => 'pub fn x() {}']);
+        $this->assertSame([null, true], [$library['runtime'], $library['library']]);
+
+        $workspace = $this->inspect(['Cargo.toml' => "[workspace]\nmembers = [\"api\", \"core\"]\n"]);
+        $this->assertNull($workspace['runtime']);
+    }
+
     public function test_node_with_a_start_script_or_a_server_package_is_node(): void
     {
         $this->assertSame('node', $this->inspect(['package.json' => '{"scripts":{"start":"node server.js"}}'])['runtime']);
@@ -103,6 +139,28 @@ final class AppDetectorTest extends TestCase
         $this->assertSame('Laravel 13.0', $apps[1]['label'], 'A folder with composer.json and package.json is the PHP application; its Vite build is part of it.');
         $this->assertTrue($apps[3]['library']);
         $this->assertNull(AppDetector::suggest($apps), 'Several applications: the person picks, nothing is chosen for them.');
+    }
+
+    public function test_a_laravel_rust_crate_in_a_workspace_starts_the_workspaces_binary_and_migrates_only_with_migrations(): void
+    {
+        // The shape of unscripted-laravel-rust-demo: a workspace of app and components, and outpost/ excluded from it.
+        $files = [
+            'Cargo.toml' => "[workspace]\nmembers = [\"app\", \"components\"]\nexclude = [\"outpost\"]\n",
+            'app/Cargo.toml' => "[package]\nname = \"app\"\n\n[dependencies]\nlaravel-rust = { version = \"0.1.3\", default-features = false }\n",
+            'app/src/main.rs' => 'fn main() {}',
+            'components/Cargo.toml' => "[package]\nname = \"components\"\n", 'components/src/lib.rs' => '',
+            'outpost/server/Cargo.toml' => "[package]\nname = \"outpost-server\"\n", 'outpost/server/src/main.rs' => 'fn main() {}',
+        ];
+        $apps = array_column(AppDetector::scan(array_keys($files), $this->reader($files)), null, 'dir');
+
+        $this->assertSame('Laravel Rust · app', $apps['app']['label']);
+        $this->assertSame('env SERVER_PORT="$PORT" ../target/release/app', $apps['app']['config']['start']);
+        $this->assertArrayNotHasKey('release', $apps['app']['config'], 'No database/migrations, so nothing to migrate.');
+        $this->assertSame('./target/release/outpost-server', $apps['outpost/server']['config']['start'], 'Excluded from the workspace: its own target/.');
+
+        $files['app/database/migrations/0001_create_posts.rs'] = '';
+        $apps = array_column(AppDetector::scan(array_keys($files), $this->reader($files)), null, 'dir');
+        $this->assertSame('../target/release/app migrate --force', $apps['app']['config']['release']);
     }
 
     public function test_the_only_application_is_suggested(): void

@@ -338,6 +338,7 @@ func (s *Server) Send(ctx context.Context, organizationID, nodeID string, cmd pr
 					Seq:            p.Seq,
 					Text:           p.Text,
 					At:             time.Now(),
+					LogTo:          logToFrom(ctx),
 				})
 
 			case protocol.TypeResult:

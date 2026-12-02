@@ -193,6 +193,10 @@ const (
 	// CommandPruneReleases removes old releases of a site, never the current
 	// one or the rollback target.
 	CommandPruneReleases CommandKind = "prune_releases"
+	// CommandCancelRunning stops every other command running on the node: a
+	// deploy someone has given up on. The control plane runs one operation on
+	// a node at a time, so that is the one it means.
+	CommandCancelRunning CommandKind = "cancel_running"
 )
 
 // Command instructs the agent to perform work.

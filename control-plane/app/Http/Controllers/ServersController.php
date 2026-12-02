@@ -12,12 +12,15 @@ use App\Lib\Operations\OperationRunner;
 use App\Lib\Providers\Incus\IncusHost;
 use App\Lib\Providers\Incus\IncusProvider;
 use App\Lib\Providers\Incus\Ingress;
+use App\Lib\Providers\Providers;
+use App\Lib\Resources\ResourceState;
 use App\Lib\Servers\NodeRemoval;
 use App\Lib\Servers\ServerArchiving;
 use App\Lib\Servers\ServerInstall;
 use App\Lib\Servers\ServersPage;
 use App\Lib\Servers\ServerStack;
 use App\Lib\Servers\Underneath;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -102,8 +105,8 @@ final class ServersController extends Controller
             'role' => 'nullable|in:'.IncusHost::ROLE,
         ]);
         $name = $data['name'];
-        if ($name === Ingress::SLUG) {
-            throw ValidationException::withMessages(['name' => 'That name is kept for the IPv4 ingress on an Incus host. Pick another.']);
+        if (($taken = $this->nameTaken($name)) !== null) {
+            throw ValidationException::withMessages(['name' => $taken]);
         }
         $provider = $data['provider'] ?? 'digitalocean';
         $catalog = $page->catalogs()[$provider] ?? null;
@@ -113,9 +116,10 @@ final class ServersController extends Controller
         if (! array_key_exists($data['region'], $catalog['regions']) || ! array_key_exists($data['size'], $catalog['sizes'])) {
             throw ValidationException::withMessages(['name' => 'Pick a region and size from the list.']);
         }
-        if (DB::table('resources')->where('organization_id', Org::id())->where('slug', $name)->exists()
-            || DB::table('nodes')->where('organization_id', Org::id())->where('node_id', $name.'.'.Org::id())->exists()) {
-            throw ValidationException::withMessages(['name' => "There is already a server called {$name}."]);
+        $driver = app(Providers::class)->get($provider);
+        $offered = method_exists($driver, 'availableSizes') ? $driver->availableSizes(Org::id(), $data['region']) : null;
+        if ($offered !== null && ! in_array($data['size'], $offered, true)) {
+            throw ValidationException::withMessages(['name' => "{$driver->label()} does not offer {$data['size']} in {$data['region']}. Pick another size or region."]);
         }
         $chosen = (bool) ($data['chosen'] ?? false);
         $role = $data['role'] ?? null;
@@ -134,6 +138,34 @@ final class ServersController extends Controller
             $chosen ? array_map('intval', $data['keys'] ?? []) : null);
 
         return $this->toOperation($id);
+    }
+
+    /** Whether a name is free for a new server in this team, for the form to say before Create is pressed. */
+    public function nameCheck(Request $request): JsonResponse
+    {
+        Gate::authorize('infrastructure');
+        $name = (string) $request->query('name', '');
+        $problem = preg_match('/^[a-z0-9][a-z0-9-]{0,30}$/', $name) === 1 ? $this->nameTaken($name) : 'Use up to 31 lowercase letters, digits and dashes, starting with a letter or digit.';
+
+        return response()->json(['available' => $problem === null, 'message' => $problem ?? "{$name} is free."]);
+    }
+
+    /**
+     * Why a name cannot be used for a new server, or null when it can. Names are unique within a team: a server's id is
+     * name.team. A server the provider refused does not hold its name, since a new create builds over it.
+     */
+    private function nameTaken(string $name): ?string
+    {
+        if ($name === Ingress::SLUG) {
+            return 'That name is kept for the IPv4 ingress on an Incus host. Pick another.';
+        }
+        if (DB::table('resources')->where('organization_id', Org::id())->where('slug', $name)
+            ->where(fn ($q) => $q->where('state', '!=', ResourceState::Failed->value)->orWhereNotNull('external_id'))->exists()
+            || DB::table('nodes')->where('organization_id', Org::id())->where('node_id', $name.'.'.Org::id())->exists()) {
+            return "There is already a server called {$name}.";
+        }
+
+        return null;
     }
 
     /** A one-time install command for a server the platform did not create; shown on the page once. */

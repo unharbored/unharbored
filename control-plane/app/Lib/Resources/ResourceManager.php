@@ -96,7 +96,7 @@ final class ResourceManager
      *
      * @param  array<string, mixed>  $context
      *
-     * @throws InvalidTransition      If the graph does not allow it.
+     * @throws InvalidTransition If the graph does not allow it.
      * @throws ConcurrentModification If another worker moved it first.
      */
     public function transition(
@@ -210,6 +210,18 @@ final class ResourceManager
             ]);
 
         return $this->requireById($resource->id);
+    }
+
+    /**
+     * Drops a resource the provider never made, with its history, so its name is free again. A resource with a provider id,
+     * or one that may have been made (an unanswered create), is never dropped: losing track of it is how paid servers get lost.
+     */
+    public function forgetNeverCreated(ResourceRecord $resource): void
+    {
+        if ($resource->externalId !== null || $resource->state === ResourceState::Orphaned) {
+            throw new \LogicException("Resource {$resource->id} may exist at the provider; it is not forgotten.");
+        }
+        $this->db()->table('resources')->where('id', $resource->id)->whereNull('external_id')->delete();
     }
 
     public function find(string $organizationId, string $type, string $slug): ?ResourceRecord

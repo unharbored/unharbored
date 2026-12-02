@@ -80,6 +80,27 @@ final class HetznerProviderTest extends TestCase
         $this->assertSame('hetzner', $this->hetzner()->id());
     }
 
+    public function test_a_location_offers_only_the_types_priced_there(): void
+    {
+        $this->connect();
+        $this->respond = fn () => Http::response(['server_types' => [
+            ['name' => 'cx23', 'prices' => [['location' => 'nbg1'], ['location' => 'fsn1']]],
+            ['name' => 'cpx11', 'prices' => [['location' => 'nbg1'], ['location' => 'ash']]],
+            ['name' => 'cx22', 'deprecated' => true, 'prices' => [['location' => 'ash']]],
+        ]]);
+
+        $this->assertSame(['cpx11'], $this->hetzner()->availableSizes('org-1', 'ash'), 'cx types are sold in Europe only.');
+        $this->assertSame(['cx23', 'cpx11'], $this->hetzner()->availableSizes('org-1', 'nbg1'));
+    }
+
+    public function test_when_hetzner_cannot_be_asked_no_size_is_blocked(): void
+    {
+        $this->connect();
+        $this->respond = fn () => Http::response([], 500);
+
+        $this->assertNull($this->hetzner()->availableSizes('org-1', 'ash'));
+    }
+
     public function test_connecting_checks_the_token_and_keeps_only_a_hint_in_the_table(): void
     {
         $this->connect();

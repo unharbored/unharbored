@@ -1,7 +1,9 @@
 <script setup>
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { router, useForm } from '@inertiajs/vue3';
 import { confirm } from '../../composables/useConsole.js';
+import { getJson } from '../../composables/useJson.js';
+import { randomName as makeName } from '../../composables/randomName.js';
 import Drawer from '../ui/Drawer.vue';
 import Field from '../ui/Field.vue';
 import Btn from '../ui/Btn.vue';
@@ -17,7 +19,27 @@ const role = ref('');
 const hostable = computed(() => Object.fromEntries(Object.entries(props.catalogs).filter(([key]) => key !== 'incus')));
 const first = () => ('digitalocean' in props.catalogs ? 'digitalocean' : Object.keys(props.catalogs)[0] ?? 'digitalocean');
 const choice = reactive({ provider: first(), region: props.catalogs[first()]?.region ?? '', size: props.catalogs[first()]?.size ?? '' });
-const catalog = computed(() => props.catalogs[choice.provider] ?? null);
+// The sizes the chosen region sells, once asked; until then, or when the provider cannot say, the whole list.
+const regionSizes = ref(null);
+const catalog = computed(() => {
+    const c = props.catalogs[choice.provider] ?? null;
+
+    return c && regionSizes.value ? { ...c, sizes: regionSizes.value } : c;
+});
+watch(() => [choice.provider, choice.region], async ([provider, region]) => {
+    regionSizes.value = null;
+    if (!region || provider === 'incus') {
+        return;
+    }
+    const r = await getJson('/apps/new/sizes', { provider, region });
+    if (choice.provider !== provider || choice.region !== region || !r.ok || Object.keys(r.data?.sizes ?? {}).length === 0) {
+        return;
+    }
+    regionSizes.value = r.data.sizes;
+    if (!(choice.size in regionSizes.value)) {
+        choice.size = Object.keys(regionSizes.value)[0];
+    }
+}, { immediate: true });
 const price = computed(() => {
     const size = catalog.value?.sizes?.[choice.size] ?? '';
     const m = size.match(/~\$[\d.,]+\/mo/);
@@ -40,6 +62,24 @@ function onRole() {
         setProvider();
     }
 }
+
+// Whether the name is free, asked a moment after typing stops. null while unknown.
+const nameStatus = ref(null);
+let nameTimer;
+watch(() => form.name, (name) => {
+    clearTimeout(nameTimer);
+    nameStatus.value = null;
+    form.clearErrors('name');
+    if (name === '') {
+        return;
+    }
+    nameTimer = setTimeout(async () => {
+        const r = await getJson('/servers/name-check', { name });
+        if (r.ok && form.name === name) {
+            nameStatus.value = r.data;
+        }
+    }, 300);
+});
 
 // Until a switch is touched, the team's defaults apply.
 const keysChosen = ref(false);
@@ -70,7 +110,13 @@ async function create() {
 <template>
   <Drawer :open="open" title="New server" note="Preflight runs first; nothing is created if it fails" @close="emit('close')">
       <div class="flex flex-col gap-3">
-        <Field label="Name" v-slot="{ id }"><input :id="id" v-model="form.name" placeholder="web-2" autocomplete="off"></Field>
+        <Field label="Name" v-slot="{ id }">
+          <div class="flex gap-2">
+            <input :id="id" v-model="form.name" class="min-w-0 flex-1" placeholder="web-2" autocomplete="off" :aria-invalid="nameStatus?.available === false" aria-describedby="server-name-status">
+            <Btn title="Fill in a random name" @click="form.name = makeName()">Random</Btn>
+          </div>
+        </Field>
+        <span v-if="nameStatus && !form.errors.name" id="server-name-status" class="text-[13px]" :class="nameStatus.available ? 'text-faint' : 'text-failed'" aria-live="polite">{{ nameStatus.available ? '✓ ' : '' }}{{ nameStatus.message }}</span>
         <Field v-if="Object.keys(hostable).length > 0" label="What it is for" v-slot="{ id }">
           <select :id="id" v-model="role" @change="onRole">
             <option value="">Applications and services</option>
@@ -101,7 +147,7 @@ async function create() {
   <template #footer>
       <span class="mr-auto text-[13px] text-faint">{{ price }}</span>
       <Btn @click="emit('close')">Cancel</Btn>
-      <Btn primary @click="create">+ Create server</Btn>
+      <Btn primary :disabled="nameStatus?.available === false" @click="create">+ Create server</Btn>
     </template>
   </Drawer>
 </template>

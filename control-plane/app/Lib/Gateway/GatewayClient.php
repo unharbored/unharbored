@@ -70,9 +70,9 @@ final class GatewayClient
      * @param  array<string, mixed>  $args
      * @return array<string, mixed> The command result.
      *
-     * @throws NodeNotConnected       The node is not currently reachable.
-     * @throws CommandOutcomeUnknown  It may or may not have run.
-     * @throws GatewayUnavailable     The gateway itself could not be reached.
+     * @throws NodeNotConnected The node is not currently reachable.
+     * @throws CommandOutcomeUnknown It may or may not have run.
+     * @throws GatewayUnavailable The gateway itself could not be reached.
      */
     public function run(
         string $organizationId,
@@ -84,6 +84,7 @@ final class GatewayClient
         ?int $waitSeconds = null,
         ?Actor $actor = null,
         ?string $reason = null,
+        ?string $logTo = null,
     ): array {
         // A command given a long timeout is waited for that long (plus a margin), not for the default: otherwise a backup the
         // server is allowed half an hour for would be reported as lost after two minutes.
@@ -113,6 +114,8 @@ final class GatewayClient
                     'timeout_seconds' => $timeoutSeconds,
                     'idempotency_key' => $idempotencyKey,
                     'wait_seconds' => $wait,
+                    // Handed back with each line the command prints, so the line lands with the right operation.
+                    'log_to' => $logTo,
                 ], static fn ($v) => $v !== null));
         } catch (ConnectionException $e) {
             // The gateway may have received the command and dispatched it.

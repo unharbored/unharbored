@@ -49,7 +49,15 @@ const apps = ref({});
 const review = ref({});
 
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9-]+/gi, '-');
-const repoBase = (repo) => slug(repo.substring(repo.lastIndexOf('/') + 1));
+// An application name is at most 30 characters (NewApplications::plan): a long repository name is cut to fit, and
+// a folder's name is kept whole after it, so unscripted-laravel-rust-demo with app becomes unscripted-laravel-rus-app.
+const NAME_MAX = 30;
+const fitName = (name, keep = '') => {
+    const suffix = keep === '' ? '' : `-${keep.slice(0, NAME_MAX - 2)}`;
+
+    return `${name.slice(0, NAME_MAX - suffix.length).replace(/-+$/, '')}${suffix}`.replace(/^-+|-+$/g, '');
+};
+const repoBase = (repo) => fitName(slug(repo.substring(repo.lastIndexOf('/') + 1)));
 const hasGit = computed(() => Object.keys(s.git).length > 0);
 
 // What the branch holds, looked up whenever the repository, branch or folder changes.
@@ -116,7 +124,7 @@ async function useOther() {
 function chooseDir(dir) {
     Object.assign(s, { rootDir: dir, rootSet: true, runtime: '', rtVersion: '', rtInstall: '', rtBuild: '', rtRelease: '', rtStart: '', rtOutput: '', rtHealth: '', rtSpa: false });
     const base = repoBase(s.repo);
-    s.name = (dir === '' ? base : `${base}-${slug(dir.replace(/\/+$/, '').split('/').pop())}`).replace(/^-+|-+$/g, '');
+    s.name = dir === '' ? base : fitName(base, slug(dir.replace(/\/+$/, '').split('/').pop()));
 }
 function useDir() {
     chooseDir(s.customDir.replace(/^[\s/]+|[\s/]+$/g, ''));
@@ -346,7 +354,7 @@ const monthly = computed(() => review.value.monthly ?? { low: 0, high: 0 });
           <template v-if="preset.start">
             <div :class="formRow">
               <Field label="Start" v-slot="{ id }"><input :id="id" v-model="s.rtStart" :placeholder="preset.start" autocomplete="off" spellcheck="false"></Field>
-              <Field label="Health check path" v-slot="{ id }"><input :id="id" v-model="s.rtHealth" :placeholder="preset.health" autocomplete="off" spellcheck="false"></Field>
+              <Field label="Health check path" hint="off for a process that answers no plain web request, such as a WebSocket-only server." v-slot="{ id }"><input :id="id" v-model="s.rtHealth" :placeholder="preset.health" autocomplete="off" spellcheck="false"></Field>
             </div>
             <div :class="formRow"><Field label="Before the switch, once (such as a migration)" v-slot="{ id }"><input :id="id" v-model="s.rtRelease" placeholder="nothing" autocomplete="off" spellcheck="false"></Field></div>
             <p class="text-[13px] text-faint">Your application is started with <code>PORT</code> set, and with the variables you give it.</p>

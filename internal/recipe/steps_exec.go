@@ -1,6 +1,7 @@
 package recipe
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os/exec"
@@ -18,13 +19,29 @@ type CommandRunner interface {
 	Run(ctx context.Context, name string, args ...string) (output string, exitCode int, err error)
 }
 
-// ExecRunner is the production CommandRunner.
-type ExecRunner struct{}
+// ExecRunner is the production CommandRunner. With OnLine set, each line a command prints is also handed to it while
+// the command runs, so a long build can be followed as it goes; the whole output is still returned at the end.
+type ExecRunner struct {
+	OnLine func(line string)
+}
 
 // Run implements CommandRunner.
-func (ExecRunner) Run(ctx context.Context, name string, args ...string) (string, int, error) {
+func (r ExecRunner) Run(ctx context.Context, name string, args ...string) (string, int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	out, err := cmd.CombinedOutput()
+	// Stopped or timed out, the whole command goes: cargo and the rustc it runs, not only the shell that started them.
+	inOwnProcessGroup(cmd)
+	var out []byte
+	var err error
+	if r.OnLine == nil {
+		out, err = cmd.CombinedOutput()
+	} else {
+		// One writer for both streams, as CombinedOutput does: exec then never calls it from two goroutines at once.
+		w := &lineWriter{onLine: r.OnLine}
+		cmd.Stdout, cmd.Stderr = w, w
+		err = cmd.Run()
+		w.flush()
+		out = w.all.Bytes()
+	}
 	if err != nil {
 		var exitErr *exec.ExitError
 		if ok := asExitError(err, &exitErr); ok {
@@ -33,6 +50,45 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) (string,
 		return string(out), -1, err
 	}
 	return string(out), 0, nil
+}
+
+// lineWriter keeps everything written and hands on each complete line. A carriage return ends a line too, so a
+// progress bar that redraws itself arrives as its updates rather than as one endless line.
+type lineWriter struct {
+	onLine  func(string)
+	all     bytes.Buffer
+	partial []byte
+}
+
+// maxPartial is how much of a line without an end is held before it is handed on anyway.
+const maxPartial = 4096
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.all.Write(p)
+	w.partial = append(w.partial, p...)
+	for {
+		i := bytes.IndexAny(w.partial, "\r\n")
+		if i < 0 {
+			break
+		}
+		w.emit(w.partial[:i])
+		w.partial = w.partial[i+1:]
+	}
+	if len(w.partial) > maxPartial {
+		w.flush()
+	}
+	return len(p), nil
+}
+
+func (w *lineWriter) flush() {
+	w.emit(w.partial)
+	w.partial = nil
+}
+
+func (w *lineWriter) emit(b []byte) {
+	if line := strings.TrimSpace(string(b)); line != "" {
+		w.onLine(line)
+	}
 }
 
 func asExitError(err error, target **exec.ExitError) bool {

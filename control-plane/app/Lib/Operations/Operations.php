@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Lib\Operations;
 
+use App\Lib\Servers\ServerArchiving;
+use App\Lib\Sites\Archiving;
 use Illuminate\Support\Facades\DB;
 use stdClass;
 
@@ -37,11 +39,11 @@ final class Operations
     ): int {
         // The one door every operation on an application goes through: an archived one is not managed, so nothing is queued for it.
         if ($siteId !== null) {
-            \App\Lib\Sites\Archiving::refuseIfArchived($siteId);
+            Archiving::refuseIfArchived($siteId);
         }
         // The same for an archived server; only the end of its life (delete, destroy) is let through.
         if ($nodeId !== null && ! in_array($kind, ['server_delete', 'server_destroy'], true)) {
-            \App\Lib\Servers\ServerArchiving::refuseIfNodeArchived($nodeId);
+            ServerArchiving::refuseIfNodeArchived($nodeId);
         }
         $id = DB::table('operations')->insertGetId([
             'organization_id' => $organizationId,
@@ -60,6 +62,7 @@ final class Operations
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+
         return $id;
     }
 
@@ -162,6 +165,38 @@ final class Operations
 
         $line = sprintf("%s  %-8s %-7s %s\n", now()->format('H:i:s'), $stage, $action, str_replace("\n", ' ', $text));
         $log = $operation->log.$line;
+        if (strlen($log) > self::LOG_LIMIT) {
+            $log = "…\n".substr($log, -self::LOG_LIMIT);
+        }
+
+        $this->update($id, ['log' => $log]);
+    }
+
+    /**
+     * Several log lines at once, under one action: what a command printed while it ran. One write for the lot, since
+     * a build sends a batch every second.
+     *
+     * @param  list<string>  $lines
+     */
+    public function logLines(int $id, string $action, array $lines): void
+    {
+        $operation = $this->find($id);
+        if ($operation === null || $lines === []) {
+            return;
+        }
+
+        $stage = '';
+        foreach (json_decode($operation->stages, true) as $s) {
+            if ($s['status'] === 'running') {
+                $stage = $s['name'];
+            }
+        }
+
+        $time = now()->format('H:i:s');
+        $log = $operation->log;
+        foreach ($lines as $text) {
+            $log .= sprintf("%s  %-8s %-7s %s\n", $time, $stage, $action, str_replace("\n", ' ', $text));
+        }
         if (strlen($log) > self::LOG_LIMIT) {
             $log = "…\n".substr($log, -self::LOG_LIMIT);
         }

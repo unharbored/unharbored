@@ -6,12 +6,14 @@ namespace App\Lib\Providers\Hetzner;
 
 use App\Lib\Audit\Actor;
 use App\Lib\Cloud\CredentialStore;
+use App\Lib\Cloud\Exceptions\CloudException;
 use App\Lib\Providers\Catalog;
 use App\Lib\Providers\HasCachedCatalog;
 use App\Lib\Providers\LiveCatalog;
 use App\Lib\Providers\Provider;
 use App\Lib\Providers\ServerDriver;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Support\Facades\Cache;
 use InvalidArgumentException;
 
 /**
@@ -86,6 +88,34 @@ final class HetznerProvider implements LiveCatalog, Provider
         return $this->liveCatalog($regions, $sizes);
     }
 
+    /**
+     * The server types sold in a location: a type has a price for each location it is sold in, and Hetzner refuses a server
+     * elsewhere ("unsupported location for server type"). The cx types are sold in Europe only. Null when Hetzner cannot be
+     * asked, so nothing is blocked on a guess.
+     *
+     * @return list<string>|null
+     */
+    public function availableSizes(string $organizationId, string $region): ?array
+    {
+        try {
+            $types = Cache::remember("hetzner-types:{$organizationId}", 3600, function () use ($organizationId) {
+                $secret = $this->credentials->secret($organizationId, self::PROVIDER, 'Checking which server types a location offers', null);
+
+                return (new HetznerClient($this->http, (string) $secret['token']))->get('/server_types', ['per_page' => 50])['server_types'] ?? [];
+            });
+        } catch (\Throwable) {
+            return null;
+        }
+        $names = [];
+        foreach ($types as $t) {
+            if (empty($t['deprecated']) && in_array($region, array_column($t['prices'] ?? [], 'location'), true)) {
+                $names[] = (string) $t['name'];
+            }
+        }
+
+        return $names === [] ? null : $names;
+    }
+
     public function servers(string $organizationId, ?Actor $actor = null, string $reason = '', string $region = ''): ServerDriver
     {
         $secret = $this->credentials->secret($organizationId, self::PROVIDER, $reason ?: 'Managing servers', $actor);
@@ -111,7 +141,7 @@ final class HetznerProvider implements LiveCatalog, Provider
         $token = trim($token);
         try {
             (new HetznerClient($this->http, $token))->get('/servers', ['per_page' => 1]);
-        } catch (\App\Lib\Cloud\Exceptions\CloudException $e) {
+        } catch (CloudException $e) {
             throw new InvalidArgumentException('Hetzner did not accept that token: '.$e->getMessage());
         }
         $this->credentials->connectSecret($organizationId, self::PROVIDER, ['token' => $token], substr($token, 0, 4).'••••••••'.substr($token, -4), 'api_token', $actor,

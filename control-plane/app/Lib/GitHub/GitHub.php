@@ -8,6 +8,7 @@ use App\Lib\Audit\Actor;
 use App\Lib\Audit\AuditLog;
 use App\Lib\Vault\Vault;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -106,7 +107,11 @@ final class GitHub
         return $organizationId;
     }
 
-    /** Forgets the token, and tells GitHub to revoke it. Deploy keys and webhooks already on repositories are left, and keep working. */
+    /**
+     * Forgets the token, and tells GitHub to revoke that one token. Not the grant: revoking the grant ends every token the person
+     * gave this app, so disconnecting one team would break each other team they connected. Deploy keys and webhooks already on
+     * repositories are left, and keep working.
+     */
     public function disconnect(string $organizationId, Actor $by): void
     {
         $connection = $this->find($organizationId);
@@ -117,7 +122,7 @@ final class GitHub
         if ($token !== null && self::configured()) {
             try {
                 $this->http->acceptJson()->withBasicAuth((string) config('control_plane.github_client_id'), (string) config('control_plane.github_client_secret'))
-                    ->timeout(15)->send('DELETE', self::API.'/applications/'.config('control_plane.github_client_id').'/grant', ['json' => ['access_token' => $token]]);
+                    ->timeout(15)->send('DELETE', self::API.'/applications/'.config('control_plane.github_client_id').'/token', ['json' => ['access_token' => $token]]);
             } catch (\Throwable) {
                 // Forgetting it here is what matters; GitHub's list of authorised apps can be cleared by hand.
             }
@@ -286,12 +291,16 @@ final class GitHub
     }
 
     /** A request to GitHub as the team's connected person. */
-    private function api(string $organizationId): \Illuminate\Http\Client\PendingRequest
+    private function api(string $organizationId): PendingRequest
     {
         $token = $this->vault->get($organizationId, 'github:oauth_token')
             ?? throw new RuntimeException('GitHub is not connected. Connect it on the Account page, GitHub tab.');
 
-        return $this->http->acceptJson()->withToken($token)->timeout(20);
+        // A 401 is the token, not the request: revoked on GitHub, or pushed out by newer ones (GitHub keeps ten per person and app).
+        return $this->http->acceptJson()->withToken($token)->timeout(20)->throwIf(
+            fn ($response) => $response->status() === 401,
+            fn () => throw new RuntimeException('GitHub no longer accepts this team\'s connection: it was revoked or replaced on GitHub. Disconnect GitHub on the Account page, GitHub tab, and connect it again.'),
+        );
     }
 
     /** @param list<array<string, mixed>> $tree @return list<string> */

@@ -6,8 +6,11 @@ namespace Tests\Feature\Gateway;
 
 use App\Lib\Audit\AuditLog;
 use App\Lib\Gateway\GatewayClient;
+use App\Lib\Operations\Operations;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
 /**
@@ -42,7 +45,7 @@ final class GatewayEventTest extends TestCase
     /**
      * @param  array<string, mixed>  $body
      */
-    private function sendEvent(string $kind, array $body, ?string $token = self::TOKEN): \Illuminate\Testing\TestResponse
+    private function sendEvent(string $kind, array $body, ?string $token = self::TOKEN): TestResponse
     {
         $headers = $token === null ? [] : [GatewayClient::AUTH_HEADER => $token];
 
@@ -88,7 +91,7 @@ final class GatewayEventTest extends TestCase
         $this->assertNotNull($record);
         $this->assertSame('agent', $record->actor_type);
         $this->assertSame('web-1', $record->actor_id);
-        $this->assertTrue((new AuditLog())->verify('org-1')->intact);
+        $this->assertTrue((new AuditLog)->verify('org-1')->intact);
     }
 
     /**
@@ -163,6 +166,29 @@ final class GatewayEventTest extends TestCase
         $this->assertDatabaseCount('audit_records', 0);
     }
 
+    public function test_build_output_is_added_to_the_running_operation_that_sent_the_command(): void
+    {
+        $operations = app(Operations::class);
+        $mine = $operations->create('org-1', 'deploy', 'Deploy shop', 'console', 'me', ['build']);
+        $operations->start($mine);
+        DB::table('organizations')->insert(['id' => 'org-2', 'name' => 'Other', 'created_at' => now(), 'updated_at' => now()]);
+        $theirs = $operations->create('org-2', 'deploy', 'Deploy other', 'console', 'me', ['build']);
+        $operations->start($theirs);
+        $done = $operations->create('org-1', 'deploy', 'Deploy old', 'console', 'me', ['build']);
+        $event = fn (int $id, string $org) => ['node_id' => 'web-1', 'organization_id' => $org, 'stream' => 'stdout', 'seq' => 4,
+            'text' => "Compiling serde v1.0.0\nCompiling tokio v1.40.0", 'log_to' => "operation:{$id}"];
+
+        $this->sendEvent('command.progress', $event($mine, 'org-1'), self::TOKEN)->assertOk();
+        $this->sendEvent('command.progress', $event($theirs, 'org-1'), self::TOKEN)->assertOk();
+        $this->sendEvent('command.progress', $event($done, 'org-1'), self::TOKEN)->assertOk();
+
+        $log = (string) $operations->find($mine)->log;
+        $this->assertStringContainsString('output  Compiling serde v1.0.0', $log);
+        $this->assertStringContainsString('output  Compiling tokio v1.40.0', $log);
+        $this->assertStringNotContainsString('Compiling', (string) $operations->find($theirs)->log, 'Another team\'s operation is never written to.');
+        $this->assertStringNotContainsString('Compiling', (string) $operations->find($done)->log, 'Only a running operation takes output.');
+    }
+
     public function test_a_metrics_sample_is_stored_for_the_node_the_gateway_names(): void
     {
         $this->sendEvent('node.metrics', ['node_id' => 'web-1.org-1', 'organization_id' => 'org-1', 'sample' => [
@@ -193,7 +219,7 @@ final class GatewayEventTest extends TestCase
 
         $rows = DB::table('log_lines')->orderBy('id')->get();
         $this->assertSame(['laravel:shop', 'nginx.error', 'agent'], $rows->pluck('source')->all());
-        $this->assertFalse(\Illuminate\Support\Carbon::parse($rows[1]->logged_at)->isFuture(), 'A skewed clock does not file lines in the future.');
+        $this->assertFalse(Carbon::parse($rows[1]->logged_at)->isFuture(), 'A skewed clock does not file lines in the future.');
         $this->assertStringContainsString('12 lines dropped', $rows[2]->text);
     }
 
