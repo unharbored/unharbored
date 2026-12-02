@@ -163,6 +163,9 @@ final class Previews
             throw new InvalidArgumentException('A preview cannot have previews of its own.');
         }
         \App\Lib\Containers\ContainerApps::refuse($parent, 'previews');
+        if (StaticVersions::isUpload($parent)) {
+            throw new InvalidArgumentException('An application made from uploaded files has no branches to preview.');
+        }
         $node = self::server($parent->organization_id, (string) ($parent->provider ?? 'digitalocean'))
             ?? throw new InvalidArgumentException(self::server($parent->organization_id) === null ? 'There is no preview server yet.' : "There is no preview server on {$parent->provider} yet: a preview lives on its application's provider.");
         if ((string) config('control_plane.preview_domain') === '') {

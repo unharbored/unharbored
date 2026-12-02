@@ -31,6 +31,7 @@ const tabs = {
     runtime: defineAsyncComponent(() => import('../../Components/SiteSettings/Runtime.vue')),
     previews: defineAsyncComponent(() => import('../../Components/SiteSettings/Previews.vue')),
     source: defineAsyncComponent(() => import('../../Components/SiteSettings/Source.vue')),
+    files: defineAsyncComponent(() => import('../../Components/SiteSettings/Files.vue')),
     delete: defineAsyncComponent(() => import('../../Components/SiteSettings/Delete.vue')),
 };
 
@@ -90,10 +91,11 @@ async function deployNow() {
           <NavItem :href="href('web')" :current="tab === 'web'">Web server</NavItem>
           <NavItem :href="href('script')" :current="tab === 'script'">Server script</NavItem>
           <NavItem v-if="can('php-version')" :href="href('runtime')" :current="tab === 'runtime'">PHP version</NavItem>
-          <NavItem v-if="!isPreview" :href="href('previews')" :current="tab === 'previews'">Previews</NavItem>
+          <NavItem v-if="!isPreview && !site.upload" :href="href('previews')" :current="tab === 'previews'">Previews</NavItem>
         </template>
         <span :class="navLabel">Application</span>
-        <NavItem v-if="site.runtime !== 'image'" :href="href('source')" :current="tab === 'source'">Repository &amp; Git</NavItem>
+        <NavItem v-if="site.upload" :href="href('files')" :current="tab === 'files'">Files &amp; versions</NavItem>
+        <template v-if="!site.upload"><NavItem v-if="site.runtime !== 'image'" :href="href('source')" :current="tab === 'source'">Repository &amp; Git</NavItem></template>
         <NavItem v-if="!isPreview" :href="href('delete')" :current="tab === 'delete'">Delete application</NavItem>
       </nav>
       <div class="flex min-w-0 flex-[999_1_560px] flex-col gap-6">

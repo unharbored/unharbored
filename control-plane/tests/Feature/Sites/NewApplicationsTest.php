@@ -5,13 +5,14 @@ declare(strict_types=1);
 namespace Tests\Feature\Sites;
 
 use App\Lib\Operations\OperationRunner;
-use App\Lib\Operations\Operations;
 use App\Lib\Operations\RunOperation;
 use App\Lib\Sites\NewApplications;
+use App\Lib\Sites\Runtimes;
 use App\Lib\Sites\Sites;
 use App\Lib\Vault\KeyManager;
 use App\Lib\Vault\LocalKeyManager;
 use App\Lib\Vault\Vault;
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -146,6 +147,28 @@ final class NewApplicationsTest extends TestCase
         $this->assertNotContains('cache', $plan['steps']);
     }
 
+    public function test_pasted_or_uploaded_files_make_a_static_plan_with_no_repository_and_nothing_to_deploy_yet(): void
+    {
+        $plan = $this->apps()->plan('org-1', ['source' => 'upload', 'name' => 'brochure', 'server' => ['mode' => 'existing', 'node' => 'web-1.org-1'],
+            'previews' => true, 'runtime' => 'php', 'database' => 'local:mysql']);
+
+        $this->assertSame(['static', ['address'], false, 'none', 'upload'], [$plan['runtime'], $plan['steps'], $plan['previews'], $plan['database'], $plan['git']['source']]);
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('compute: a site made of pasted or uploaded files runs on one server');
+        $this->apps()->plan('org-1', ['source' => 'upload', 'name' => 'brochure', 'compute' => 'autoscale', 'server' => ['mode' => 'existing', 'node' => 'web-1.org-1']]);
+    }
+
+    public function test_starting_an_upload_application_makes_a_site_with_no_repository_or_deploy_key(): void
+    {
+        $plan = $this->apps()->plan('org-1', ['source' => 'upload', 'name' => 'brochure', 'server' => ['mode' => 'existing', 'node' => 'web-1.org-1']]);
+
+        $started = $this->apps()->start('org-1', $plan, 'a@b.c');
+
+        $site = DB::table('sites')->find($started['site']);
+        $this->assertSame(['upload', null, null, 'static'], [$site->source, $site->repository, $site->deploy_key_public, Runtimes::runtime($site)]);
+        $this->assertSame(['address'], json_decode((string) DB::table('operations')->find($started['operation'])->meta, true)['steps']);
+    }
+
     public function test_a_size_the_region_does_not_sell_is_refused_and_not_offered(): void
     {
         $sizes = [['slug' => 's-1vcpu-1gb', 'available' => true, 'regions' => ['nyc3']], ['slug' => 's-1vcpu-2gb', 'available' => true, 'regions' => ['nyc3', 'tor1']],
@@ -162,7 +185,7 @@ final class NewApplicationsTest extends TestCase
         }
         $this->assertSame('s-1vcpu-2gb', $this->apps()->plan('org-1', $request('s-1vcpu-2gb'))['server']['size']);
 
-        $this->actingAs(\App\Models\User::factory()->create());
+        $this->actingAs(User::factory()->create());
         $this->getJson('/apps/new/sizes?provider=digitalocean&region=tor1')->assertOk()->assertExactJson(['sizes' => ['s-1vcpu-2gb' => '1 vCPU · 2 GB · ~$12/mo']]);
     }
 
@@ -240,7 +263,7 @@ final class NewApplicationsTest extends TestCase
         $runner->run($id);
         DB::table('operations')->where('id', $meta()['children']['server'])->update(['status' => 'failed', 'error' => 'Size is not available in this region.']);
         $this->assertSame('failed', $runner->run($id));
-        $this->actingAs(\App\Models\User::factory()->create());
+        $this->actingAs(User::factory()->create());
         $this->get("/operation?operation={$id}")->assertInertia(fn ($p) => $p->where('view.retryServer.size', 's-1vcpu-1gb')->where('view.retryServer.sizes', ['s-1vcpu-1gb' => '1 vCPU · 1 GB · ~$6/mo', 's-1vcpu-2gb' => '1 vCPU · 2 GB · ~$12/mo']));
 
         try {

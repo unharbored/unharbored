@@ -1,6 +1,15 @@
 # Static sites from pasted or uploaded files
 
-Status: proposed. Nothing here is built. Reviewed once in the style of Todd (security and operations); the points it raised are folded in below.
+Status: built on branch `feature/static-uploads`, not yet merged and **not yet tried on a real server**. Reviewed once in the style of Todd (security and operations); the points it raised are folded in below.
+
+What was built: all three steps of the build order. Saving a version (paste, files, folder or zip), the `site:upload` command, deploy and roll back to any version, delete, keeping the newest 20 (the live one is never pruned), the audit events, the Files & versions tab, and a new-application source for files you paste or upload. The tests prove the recipes and the screens; they did not run a real nginx or a real certificate.
+
+How it differs from the plan above:
+
+- **A new upload application stops at its address.** It has nothing to deploy until the first version is saved, so the wizard does not wait for a deploy or ask for a certificate. Save the first version (the Files tab deploys it at once), then turn HTTPS on under Domain & HTTPS.
+- **Rollback always goes through the kept tarball**, not the release folder. The server keeps its own checked copy of every version it has deployed, so a rollback does not need the bucket. It is the same recipe as a deploy, which is why there is one code path.
+- **The new-application source and the Files tab are for a single server.** An upload application cannot autoscale.
+- **Hardening for uploaded files** (`disable_symlinks on from=$document_root`, `X-Content-Type-Options: nosniff`, `autoindex off`) is added only to the nginx block of an upload site, so a static site from Git is unchanged.
 
 ## What was asked
 
@@ -99,4 +108,4 @@ To verify on a real server before shipping (the nginx block for a static site wa
 2. The Files tab: paste, upload, versions list, Deploy, Delete.
 3. The wizard source, the optional bucket step, audit and docs.
 
-About three days for steps 1 to 3.
+About three days for steps 1 to 3. Left to do: try it on a real server (see Serving safely), and check the Public Suffix List question.
