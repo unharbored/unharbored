@@ -10,6 +10,7 @@ use App\Lib\Auth\Projects;
 use App\Lib\Git\GitRemote;
 use App\Lib\Git\GitRepo;
 use App\Lib\Operations\Present;
+use App\Lib\Providers\Incus\IncusHost;
 use App\Lib\Providers\Providers;
 use App\Lib\Sites\Runtimes;
 use App\Lib\Sites\Sites;
@@ -56,8 +57,11 @@ final class SitesController extends Controller
         Gate::authorize('create');
         $server = (string) $request->input('server');
         $node = DB::table('nodes')->where('organization_id', Org::id())->where('node_id', $server)->first();
-        if ($node === null || \App\Lib\Providers\Incus\IncusHost::reserved($node->role ?? null)) {
+        if ($node === null || IncusHost::reserved($node->role ?? null)) {
             throw ValidationException::withMessages(['newServer' => 'Pick a server.']);
+        }
+        if ($request->input('source') === 'upload') {
+            return $this->storeUpload($request, $server);
         }
         $repository = trim((string) $request->input('repository'));
         if (preg_match('#^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$#', $repository, $m)) {
@@ -94,6 +98,22 @@ final class SitesController extends Controller
         return Inertia::location("/site/settings?site={$site->id}&tab=source");
     }
 
+    /** A static site with no repository: its files are pasted or uploaded on the Files tab, which is where it goes next. */
+    private function storeUpload(Request $request, string $server): SymfonyResponse
+    {
+        $name = strtolower(trim((string) $request->input('name')));
+        if (DB::table('sites')->where('organization_id', Org::id())->where('node_id', $server)->where('name', $name)->exists()) {
+            throw ValidationException::withMessages(['newName' => "{$server} already has a site called {$name}."]);
+        }
+        try {
+            $site = app(Sites::class)->createUpload(Org::id(), $server, $name, strtolower(trim((string) $request->input('domain'))));
+        } catch (\InvalidArgumentException $e) {
+            throw ValidationException::withMessages(['newName' => $e->getMessage()]);
+        }
+
+        return Inertia::location("/site/settings?site={$site->id}&tab=files");
+    }
+
     /** What a new account still has to do before its first application, each step ticked when it is true. @return array<string, bool> */
     private function start(): array
     {
@@ -117,7 +137,7 @@ final class SitesController extends Controller
         return [
             'servers' => DB::table('nodes')->where('organization_id', Org::id())->whereNull('archived_at')
                 ->whereNotIn('node_id', DB::table('site_nodes')->whereNotNull('autoscale_pool_id')->select('node_id'))
-                ->where(fn ($q) => $q->whereNull('role')->orWhereNotIn('role', ['ingress', \App\Lib\Providers\Incus\IncusHost::ROLE]))
+                ->where(fn ($q) => $q->whereNull('role')->orWhereNotIn('role', ['ingress', IncusHost::ROLE]))
                 ->orderBy('node_id')->pluck('node_id')->map(fn ($n) => ['id' => $n, 'name' => strstr($n, '.', true) ?: $n])->all(),
             'appReady' => DB::table('github_apps')->where('organization_id', Org::id())->exists(),
         ];

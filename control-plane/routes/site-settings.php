@@ -3,6 +3,7 @@
 use App\Http\Controllers\SiteSettings\SiteBuildController;
 use App\Http\Controllers\SiteSettings\SiteDatabaseController;
 use App\Http\Controllers\SiteSettings\SiteEnvController;
+use App\Http\Controllers\SiteSettings\SiteFilesController;
 use App\Http\Controllers\SiteSettings\SiteLifecycleController;
 use App\Http\Controllers\SiteSettings\SitePreviewsController;
 use App\Http\Controllers\SiteSettings\SiteProcessesController;
@@ -23,6 +24,11 @@ use Illuminate\Support\Facades\Route;
 Route::get('/site/settings', [SiteSettingsController::class, 'show'])->name('site.settings');
 
 Route::prefix('/site/settings/{site}')->whereNumber('site')->name('site.settings.')->group(function () {
+    // Files: the saved versions of an upload application
+    Route::post('files', [SiteFilesController::class, 'save'])->name('files.save');
+    Route::post('files/deploy', [SiteFilesController::class, 'deploy'])->name('files.deploy');
+    Route::post('files/delete', [SiteFilesController::class, 'delete'])->name('files.delete');
+
     // Variables
     Route::post('env/reveal', [SiteEnvController::class, 'reveal'])->name('env.reveal');
     Route::post('env/injected', [SiteEnvController::class, 'revealInjected'])->name('env.injected');

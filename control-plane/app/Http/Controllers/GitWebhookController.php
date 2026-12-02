@@ -39,7 +39,7 @@ final class GitWebhookController
         if ($row->archived_at !== null) {
             return response()->json(['ignored' => 'this application is archived']);
         }
-        if (! $row->push_to_deploy || $push['branch'] !== $row->branch) {
+        if (($row->source ?? 'git') === 'upload' || ! $row->push_to_deploy || $push['branch'] !== $row->branch) {
             return response()->json(['ignored' => 'not the branch this application deploys']);
         }
 

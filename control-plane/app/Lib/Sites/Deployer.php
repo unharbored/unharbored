@@ -86,7 +86,11 @@ final class Deployer
         $progress ??= static function (string $stage): void {};
         $this->log = $log;
         $startedAt = now();
-        $releaseId = self::releaseId($now ?? gmdate('Ymd\THis\Z'), $site->branch);
+        // An upload site has no branch: its release is named for the saved version it puts live.
+        $versions = app(StaticVersions::class);
+        $upload = StaticVersions::isUpload($site);
+        $version = $upload ? ($this->version ?? $versions->latest($site) ?? throw new RuntimeException("{$site->name} has no saved version to deploy.")) : null;
+        $releaseId = self::releaseId($now ?? gmdate('Ymd\THis\Z'), $upload ? "v{$version->number}" : $site->branch);
         $path = Sites::root($site)."/releases/{$releaseId}";
         $resource = "{$site->node_id}/{$site->name}";
 
@@ -104,7 +108,7 @@ final class Deployer
         // server: a member DigitalOcean adds later unpacks it, and keeps it
         // for as long as the release is kept on disk, for rollbacks.
         $pooled = ($site->autoscale_pool_id ?? null) !== null;
-        $artifact = ($this->multi || $pooled) && ($site->bucket_id ?? null) !== null ? $this->artifact($site, $releaseId) : null;
+        $artifact = ! $upload && ($this->multi || $pooled) && ($site->bucket_id ?? null) !== null ? $this->artifact($site, $releaseId) : null;
         $builders = $artifact !== null ? [$site->node_id] : $nodes;
 
         try {
@@ -117,10 +121,19 @@ final class Deployer
 
             $progress('fetch');
             $this->node = null;
-            $this->say('release', "{$releaseId} from {$site->branch}".($this->multi ? ' to '.count($nodes).' servers' : ''));
-            $token = $this->sourceToken($site);
-            foreach ($builders as $node) {
-                $this->cloneRelease($this->at($site, $node), $path, $token);
+            $this->say('release', ($upload ? "{$releaseId} from saved version {$version->number}" : "{$releaseId} from {$site->branch}").($this->multi ? ' to '.count($nodes).' servers' : ''));
+            if ($upload) {
+                $address = $versions->address($site, $version);
+                foreach ($builders as $node) {
+                    foreach ($versions->fetchRecipes($this->at($site, $node), $version, $path, $address) as $spec) {
+                        $this->recipe($this->at($site, $node), $spec);
+                    }
+                }
+            } else {
+                $token = $this->sourceToken($site);
+                foreach ($builders as $node) {
+                    $this->cloneRelease($this->at($site, $node), $path, $token);
+                }
             }
 
             if (Sites::rootDir($site) !== '') {
@@ -150,15 +163,16 @@ final class Deployer
                 $taken = app(SiteBackups::class)->take($site, 'deploy');
                 $this->say('backup', 'database copied to '.basename($taken['object']).' before migrations');
             }
-            $php = Runtimes::has($site, 'composer') ? $this->fitPhp($site, Sites::appDir($site, $path), Sites::phpVersion($site)) : Sites::phpVersion($site);
-            foreach ($builders as $node) {
+            $php = $upload ? '' : (Runtimes::has($site, 'composer') ? $this->fitPhp($site, Sites::appDir($site, $path), Sites::phpVersion($site)) : Sites::phpVersion($site));
+            // Nothing to build from uploaded files: they are served as they were saved.
+            foreach ($upload ? [] : $builders as $node) {
                 $this->recipe($this->at($site, $node), ! Runtimes::has($site, 'composer') ? Runtimes::buildRecipe($site, Sites::appDir($site, $path), $node === $site->node_id) : $this->buildRecipe(Sites::appDir($site, $path), migrate: $node === $site->node_id && $this->migrates($site), seeder: $node === $site->node_id ? $this->seeder($site) : null, php: $php, composerHome: $this->sites->hasComposerAuth($site) ? Sites::composerHome($site) : null, scriptOf: $site), self::BUILD_TIMEOUT);
             }
             if ($artifact !== null) {
                 $this->ship($site, $nodes, $path, $releaseId, $artifact);
             }
 
-            $commit = trim((string) ($this->command($this->at($site, $site->node_id), 'exec', [
+            $commit = $upload ? "v{$version->number}" : trim((string) ($this->command($this->at($site, $site->node_id), 'exec', [
                 'name' => 'runuser',
                 'args' => ['-u', ServerStack::DEPLOY_USER, '--', 'git', '-C', $path, 'rev-parse', 'HEAD'],
             ])['detail']['output'] ?? ''));
@@ -207,6 +221,10 @@ final class Deployer
             throw new RuntimeException("Deploy of {$releaseId} failed; the live release is unchanged. ".$e->getMessage().$hint, previous: $e);
         }
         $this->node = null;
+
+        if ($upload) {
+            $versions->deployed($site, $version, $releaseId, $this->actor());
+        }
 
         // Whatever was waiting for a deploy went out with this one, provided
         // it was saved before the deploy started.
@@ -335,6 +353,27 @@ final class Deployer
         $this->actingAs = $actor;
 
         return $this;
+    }
+
+    /** The saved version of an upload site the next deploy puts live, in place of the newest. */
+    private ?stdClass $version = null;
+
+    public function withVersion(?stdClass $version): static
+    {
+        $this->version = $version;
+
+        return $this;
+    }
+
+    /** Takes a deleted version's tarball off every server that holds one. */
+    public function dropVersionFile(stdClass $site, stdClass $version): void
+    {
+        foreach (Sites::nodes($site) as $node) {
+            $this->recipe($this->at($site, $node), ['name' => "static-drop-{$site->name}", 'steps' => [
+                ['id' => 'drop-version', 'type' => 'absent', 'path' => StaticVersions::serverPath($site, $version)],
+            ]]);
+        }
+        $this->node = null;
     }
 
     private function actor(): Actor
@@ -1154,7 +1193,7 @@ CONF;
      *
      * @return array{endpoint: string, bucket: string, object: string, key: string, secret: string, put: string, get: string}
      */
-    private function artifact(stdClass $site, string $releaseId): array
+    public function artifact(stdClass $site, string $releaseId): array
     {
         $env = [];
         foreach (preg_split('/\R/', $this->sites->env($site)) as $line) {

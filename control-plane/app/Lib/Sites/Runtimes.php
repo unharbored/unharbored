@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Lib\Sites;
 
+use App\Lib\Containers\ContainerApps;
 use App\Lib\Servers\ServerStack;
 use InvalidArgumentException;
 use stdClass;
@@ -111,7 +112,7 @@ final class Runtimes
     public static function config(stdClass $site): array
     {
         if (self::isContainer($site)) {
-            return ['port' => \App\Lib\Containers\ContainerApps::state($site)['host_port'] ?? null, 'health' => \App\Lib\Containers\ContainerApps::state($site)['health'] ?? ''];
+            return ['port' => ContainerApps::state($site)['host_port'] ?? null, 'health' => ContainerApps::state($site)['health'] ?? ''];
         }
         $preset = self::PRESETS[self::runtime($site)] ?? throw new InvalidArgumentException('This application is not one of the runtimes with a preset.');
         $own = json_decode((string) ($site->runtime_config ?? 'null'), true) ?: [];
@@ -188,6 +189,7 @@ final class Runtimes
         if (isset($out['start']) && $out['start'] === '' && self::PRESETS[$runtime]['start'] !== null) {
             throw new InvalidArgumentException('A start command is needed: it is what runs the application.');
         }
+
         return $out;
     }
 
@@ -343,6 +345,10 @@ final class Runtimes
         if (! self::serves($site)) {
             $dir = $c['output'] === '.' ? $root : $root.'/'.$c['output'];
             $fallback = $c['spa'] ? '/index.html' : '=404';
+            // Files someone pasted or uploaded are served as they are, and never trusted: no link in them may lead out of the release, and no type is guessed.
+            $upload = StaticVersions::isUpload($site)
+                ? "\n    disable_symlinks on from=\$document_root;\n    add_header X-Content-Type-Options nosniff always;\n    autoindex off;"
+                : '';
 
             return <<<CONF
 server {
@@ -350,7 +356,7 @@ server {
     server_name {$site->domain};
     root {$dir};
     index index.html;
-    charset utf-8;{$robots}{$limits}{$snippet}
+    charset utf-8;{$upload}{$robots}{$limits}{$snippet}
 
 {$extra}
 
@@ -398,9 +404,9 @@ CONF;
      */
     private static function containerServer(stdClass $site, string $listen, string $extra, string $snippet, string $limits, string $robots): string
     {
-        $port = \App\Lib\Containers\ContainerApps::state($site)['host_port'] ?? null;
+        $port = ContainerApps::state($site)['host_port'] ?? null;
         $location = $port === null
-            ? "        return 503;"
+            ? '        return 503;'
             : <<<LOC
         proxy_pass http://127.0.0.1:{$port};
         proxy_http_version 1.1;

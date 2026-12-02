@@ -33,7 +33,7 @@ const s = reactive({
     name: '', project: '', compute: 'single', serverMode: 'new', node: '', provider: 'digitalocean',
     region: 'nyc3', size: 's-1vcpu-2gb', poolMin: 1, poolMax: 4, poolCpu: 70, poolSize: 's-2vcpu-4gb',
     database: 'sqlite', cache: 'database', storage: 'disk', dbSize: 'db-s-1vcpu-1gb', cacheSize: 'db-s-1vcpu-1gb',
-    envText: '', previews: false, backups: false, filter: '', account: '', other: '', git: {}, otherError: '',
+    envText: '', previews: false, backups: false, filter: '', account: '', other: '', git: {}, otherError: '', upload: false,
 });
 // The server says which provider the page opens on: the first connected one when DigitalOcean is not. With one provider
 // there is no chooser, so a form left on DigitalOcean would be refused with "pick a provider that is connected".
@@ -169,12 +169,20 @@ function input() {
     const projects = opts.value.projects ?? [];
     return {
         project: s.project !== '' ? Number(s.project) : (projects.length > 1 ? Number(opts.value.currentProject ?? 0) : 0),
-        provider: s.provider, git: s.git, name: s.name, repository: s.repo, branch: s.branch, runtime, runtime_config: config,
+        source: s.upload ? 'upload' : 'git', provider: s.provider, git: s.git, name: s.name, repository: s.repo, branch: s.branch, runtime, runtime_config: config,
         root_dir: 'dir' in apps.value ? apps.value.dir : (s.rootSet ? s.rootDir : ''), root_chosen: !('dir' in apps.value) || apps.value.dir !== null, compute: s.compute,
         server: (s.serverMode === 'existing' || opts.value.method === 'ssh') ? { mode: 'existing', node: s.node } : { mode: 'new', region: s.region, size: s.size },
         pool: { min: s.poolMin, max: s.poolMax, cpu: s.poolCpu, size: s.poolSize },
         database: s.database, cache: s.cache, database_size: s.dbSize, cache_size: s.cacheSize, storage: s.storage, env, previews: s.previews, backups: s.backups,
     };
+}
+
+/** Files you paste or upload: a static site with no repository. Its type is known, so nothing is detected. */
+function useUpload() {
+    s.upload = true; s.runtime = 'static'; s.repo = ''; s.git = {}; s.branch = ''; s.envText = ''; s.previews = false; s.compute = 'single';
+}
+function useGit() {
+    s.upload = false; s.runtime = '';
 }
 
 function top() { window.scrollTo(0, 0); }
@@ -227,7 +235,29 @@ const monthly = computed(() => review.value.monthly ?? { low: 0, high: 0 });
     <span><Btn href="/account?tab=providers" small>Connect a cloud provider</Btn> <Btn href="/servers" small>Add your own server</Btn></span></Notice>
 
   <template v-if="step === 1">
-    <Panel title="Repository" :note="listing ? 'From your GitHub App' : 'Any repository on any Git host'">
+    <Panel title="Where are the files?" note="Most applications come from a Git repository">
+      <div class="flex flex-wrap gap-2">
+        <Btn :primary="!s.upload" @click="useGit">A Git repository</Btn>
+        <Btn :primary="s.upload" @click="useUpload">Files you paste or upload</Btn>
+      </div>
+      <span v-if="s.upload" class="text-[13px] text-faint">A static site of HTML, CSS and JavaScript. You add the files after it is created, on its Files tab: paste them, choose files, or upload a zip. Every save is a version you can go back to. Anything you save is public.</span>
+    </Panel>
+
+    <template v-if="s.upload">
+      <Panel title="Name">
+        <div :class="formRow">
+          <Field label="Application name" v-slot="{ id }"><input :id="id" v-model="s.name" autocomplete="off"></Field>
+          <Field v-if="(opts.projects ?? []).length > 1" label="Project" :error="errors.project" v-slot="{ id }">
+            <select :id="id" :value="projectValue" @change="s.project = $event.target.value"><option v-for="pr in opts.projects" :key="pr.id" :value="String(pr.id)">{{ pr.name }}</option></select></Field>
+        </div>
+        <FormError :message="errors.name" />
+      </Panel>
+      <div class="flex flex-wrap justify-end gap-2">
+        <Btn primary :disabled="busy || s.name.trim() === ''" @click="next">Next →</Btn>
+      </div>
+    </template>
+
+    <Panel v-if="!s.upload" title="Repository" :note="listing ? 'From your GitHub App' : 'Any repository on any Git host'">
         <span v-if="!opts.appReady" class="text-[13px] text-faint">GitHub is not connected, so your repositories cannot be listed here (an owner can connect it under Account, GitHub). You can still paste any repository's address below.</span>
         <template v-if="listing">
           <span v-if="opts.error" class="text-failed">{{ opts.error }}</span>
@@ -263,7 +293,7 @@ const monthly = computed(() => review.value.monthly ?? { low: 0, high: 0 });
         <span v-else-if="hasGit" class="text-[13px] text-faint"><b class="font-semibold text-ink-strong">{{ s.git.display }}</b> · {{ s.git.note }}</span>
     </Panel>
 
-    <Panel v-if="s.repo !== ''" :title="`On ${s.branch}`">
+    <Panel v-if="s.repo !== '' && !s.upload" :title="`On ${s.branch}`">
         <span v-if="apps.error" class="text-failed">{{ apps.error }}</span>
         <div v-if="(apps.apps ?? []).length > 0" class="flex flex-col gap-[7px]">
           <span :class="labelClass">{{ apps.apps.length > 1 ? 'Which application is this?' : 'Found in the repository' }}</span>
@@ -410,7 +440,7 @@ const monthly = computed(() => review.value.monthly ?? { low: 0, high: 0 });
         <FormError :message="errors.storage" />
     </Panel>
 
-    <Panel title="Variables" :note="kind === 'static' ? '' : 'Database, cache, storage, URL and app key are set for you'">
+    <Panel v-if="!s.upload" title="Variables" :note="kind === 'static' ? '' : 'Database, cache, storage, URL and app key are set for you'">
         <div v-if="kind !== 'static' && Object.keys(detected.env ?? {}).length > 0 && s.envText === ''" class="flex flex-wrap gap-2"><Btn small @click="suggestEnv">Start from .env.example ({{ Object.keys(detected.env).length }} keys)</Btn></div>
         <Field v-if="kind !== 'static'" label="KEY=value, one per line" v-slot="{ id }"><textarea :id="id" v-model="s.envText" rows="8" spellcheck="false" placeholder="STRIPE_SECRET=sk_live_…"></textarea></Field>
         <FormError v-if="kind !== 'static'" :message="errors.env" />
@@ -432,7 +462,7 @@ const monthly = computed(() => review.value.monthly ?? { low: 0, high: 0 });
   <template v-if="step === 3">
     <Panel :title="`Ready to create ${review.name ?? ''}`">
       <template #actions><span class="font-semibold text-ink-strong">~${{ monthly.low }}{{ monthly.high !== monthly.low ? ` – $${monthly.high}` : '' }}/mo new</span></template>
-        <div class="flex justify-between gap-3"><span class="text-faint">Code</span><span>{{ review.repository ?? '' }} · {{ review.branch ?? '' }} · deploys on push</span></div>
+        <div class="flex justify-between gap-3"><span class="text-faint">Code</span><span v-if="s.upload">Files you paste or upload, added on the Files tab</span><span v-else>{{ review.repository ?? '' }} · {{ review.branch ?? '' }} · deploys on push</span></div>
         <div class="flex justify-between gap-3"><span class="text-faint">Runs on</span><span>{{ review.compute === 'autoscale' ? `Autoscaling: primary + pool of ${review.pool?.min ?? 0}–${review.pool?.max ?? 0}` : 'Single server' }} · {{ review.server?.mode === 'new' ? `new ${review.server?.slug ?? ''} in ${review.server?.region ?? ''}` : `on ${review.server?.node ?? ''}` }}</span></div>
         <div class="flex justify-between gap-3"><span class="text-faint">Data</span><span>{{ review.summary ?? '' }}</span></div>
         <Notice v-for="w in review.warnings ?? []" :key="w" role="note" class="!justify-start">{{ w }}</Notice>

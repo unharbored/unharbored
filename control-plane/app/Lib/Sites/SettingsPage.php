@@ -10,6 +10,8 @@ use App\Lib\Cloud\DatabaseClusters;
 use App\Lib\Git\GitPush;
 use App\Lib\Git\GitRepo;
 use App\Lib\Operations\Present;
+use App\Lib\Providers\Catalog;
+use App\Lib\Providers\Providers;
 use App\Lib\Resources\ResourceManager;
 use App\Lib\Scaling\ServerScaler;
 use App\Lib\Servers\LocalServices;
@@ -25,7 +27,7 @@ use Illuminate\Support\Facades\Gate;
  */
 final class SettingsPage
 {
-    public const TABS = ['general', 'env', 'domain', 'database', 'servers', 'processes', 'build', 'scheduler', 'web', 'script', 'runtime', 'previews', 'source', 'delete'];
+    public const TABS = ['general', 'env', 'domain', 'database', 'servers', 'processes', 'build', 'scheduler', 'web', 'script', 'runtime', 'previews', 'source', 'files', 'delete'];
 
     /** @return array<string, mixed> */
     public static function common(object $row): array
@@ -40,6 +42,7 @@ final class SettingsPage
             'node' => strstr($row->node_id, '.', true) ?: $row->node_id,
             'branch' => $row->branch,
             'runtime' => Runtimes::runtime($row),
+            'upload' => StaticVersions::isUpload($row),
             'capabilities' => Runtimes::capabilities($row),
             // A free name that needs no DNS, offered while the application has no domain of its own.
             'freeAddress' => NewApplications::freeAddress($row),
@@ -70,9 +73,30 @@ final class SettingsPage
             'runtime' => self::runtime($row),
             'previews' => self::previews($row),
             'source' => self::source($row),
+            'files' => self::files($row),
             'delete' => self::delete($row),
             default => [],
         };
+    }
+
+    /**
+     * The saved versions of an upload site, and where they are kept.
+     *
+     * @return array<string, mixed>
+     */
+    private static function files(object $row): array
+    {
+        $versions = app(StaticVersions::class);
+
+        return [
+            'versions' => array_map(fn ($v) => [
+                'number' => (int) $v->number, 'label' => $v->label, 'size' => (int) $v->size_bytes, 'files' => (int) $v->file_count,
+                'savedBy' => $v->saved_by, 'ago' => Present::ago($v->created_at), 'live' => $v->live, 'storage' => $v->storage,
+            ], StaticVersions::isUpload($row) ? $versions->list($row) : []),
+            'hasBucket' => ($row->bucket_id ?? null) !== null,
+            'keep' => StaticVersions::KEEP,
+            'limits' => ['megabytes' => intdiv(StaticPacker::MAX_TOTAL_BYTES, 1024 * 1024), 'files' => StaticPacker::MAX_FILES],
+        ];
     }
 
     /** @return array<string, mixed> */
@@ -226,7 +250,7 @@ final class SettingsPage
         if (! auth()->user()?->can('infrastructure') || Runtimes::isContainer($row)) {
             return null;
         }
-        foreach (app(\App\Lib\Providers\Providers::class)->connected(Org::id()) as $p) {
+        foreach (app(Providers::class)->connected(Org::id()) as $p) {
             if ($p->id() !== (string) ($row->provider ?? 'digitalocean') || $p->method() !== 'api') {
                 continue;
             }
@@ -236,7 +260,7 @@ final class SettingsPage
             }
 
             return ['label' => $p->label(), 'regions' => $c->regions, 'region' => $c->defaultRegion,
-                'sizes' => array_map(\App\Lib\Providers\Catalog::sizeLabel(...), $c->sizes), 'size' => array_key_first($c->sizes)];
+                'sizes' => array_map(Catalog::sizeLabel(...), $c->sizes), 'size' => array_key_first($c->sizes)];
         }
 
         return null;

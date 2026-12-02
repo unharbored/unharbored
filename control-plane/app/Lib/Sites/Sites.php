@@ -125,6 +125,16 @@ final class Sites
         return $site;
     }
 
+    /** A static site whose files are pasted or uploaded, not cloned: it has no repository and no deploy key, and every save is a version. */
+    public function createUpload(string $organizationId, string $nodeId, string $name, string $domain, ?int $projectId = null): stdClass
+    {
+        $site = $this->create($organizationId, $nodeId, $name, $domain, null, 'main', null, $projectId);
+        $site = $this->setRuntime($site, 'static', []);
+        DB::table('sites')->where('id', $site->id)->update(['source' => 'upload', 'git_source' => 'deploy_key', 'updated_at' => now()]);
+
+        return $this->find($nodeId, $name);
+    }
+
     /**
      * Turns a new site into an application from a Dockerfile or an image: its runtime, its container state, and none of Laravel's
      * injected defaults (no APP_KEY, no SQLite). Pull and push deploys are off for an image application: it has no repository.

@@ -14,6 +14,8 @@ use App\Lib\Git\GitSources;
 use App\Lib\Operations\Operations;
 use App\Lib\Operations\RunOperation;
 use App\Lib\Providers\Catalog;
+use App\Lib\Providers\Incus\IncusHost;
+use App\Lib\Providers\Incus\Ingress;
 use App\Lib\Providers\Provider;
 use App\Lib\Providers\Providers;
 use App\Lib\Providers\ProviderServer;
@@ -70,21 +72,23 @@ final class NewApplications
         if (($why = Sites::nameInUse($organizationId, $name)) !== null) {
             throw new InvalidArgumentException("name: {$why}.");
         }
-        [$repository, $git] = self::resolveGit($in);
-        if (($in['previews'] ?? false) && $git['source'] !== 'github_app') {
+        // Files pasted or uploaded in the console: no repository, no branch, no deploy key and nothing to wait for.
+        $upload = ($in['source'] ?? 'git') === 'upload';
+        [$repository, $git] = $upload ? ['', ['url' => '', 'source' => 'upload', 'host' => '', 'fingerprint' => null]] : self::resolveGit($in);
+        if (! $upload && ($in['previews'] ?? false) && $git['source'] !== 'github_app') {
             throw new InvalidArgumentException('previews: pull request previews need the GitHub App to read this repository.');
         }
         $branch = trim((string) ($in['branch'] ?? '')) ?: 'main';
         // Where the repository can be read now (public, or through the GitHub App) the branch must be one of its own. A private
         // repository cannot be read until its deploy key is added; that step checks the branch then.
-        if ($git['source'] !== 'deploy_key') {
+        if (! $upload && $git['source'] !== 'deploy_key') {
             $known = app(GitSources::class)->branches($organizationId, $git['url'], $git['source']);
             if ($known !== [] && ! in_array($branch, $known, true)) {
                 throw new InvalidArgumentException("branch: {$branch} is not a branch of {$repository}. It has: ".implode(', ', array_slice($known, 0, 12)).'.');
             }
         }
         // What it is: Laravel unless chosen otherwise, with the runtime's own settings checked now so a mistake is seen before anything is made.
-        $runtime = (string) ($in['runtime'] ?? Runtimes::PHP) ?: Runtimes::PHP;
+        $runtime = $upload ? 'static' : ((string) ($in['runtime'] ?? Runtimes::PHP) ?: Runtimes::PHP);
         try {
             $runtimeConfig = $runtime === Runtimes::PHP ? [] : Runtimes::validate($runtime, (array) ($in['runtime_config'] ?? []));
         } catch (InvalidArgumentException $e) {
@@ -133,6 +137,9 @@ final class NewApplications
             $server['node'] = "{$server['slug']}.{$organizationId}";
         }
 
+        if ($upload && $compute !== 'single') {
+            throw new InvalidArgumentException('compute: a site made of pasted or uploaded files runs on one server.');
+        }
         $pool = null;
         if ($compute === 'autoscale') {
             $p = $in['pool'] ?? [];
@@ -198,7 +205,8 @@ final class NewApplications
         $warnings = $overrides === [] ? [] : ['Your variables '.implode(', ', $overrides).' override what Unharbored sets up for this application, so those settings will not apply. Remove them to use what you chose.'];
 
         // A private repository waits here until its deploy key has been added on the host.
-        $steps = [...($server['mode'] === 'new' ? ['server'] : []), 'address', ...($git['source'] === 'deploy_key' ? ['access'] : []),
+        // An upload site has nothing to deploy until its first files are saved, so it stops once it has an address; HTTPS follows the first deploy.
+        $steps = $upload ? [...($server['mode'] === 'new' ? ['server'] : []), 'address'] : [...($server['mode'] === 'new' ? ['server'] : []), 'address', ...($git['source'] === 'deploy_key' ? ['access'] : []),
             ...($newDb ? ['cluster-db'] : []), ...($newCache ? ['cluster-cache'] : []),
             ...(! in_array($database, ['sqlite', 'none'], true) ? ['database'] : []), ...(! in_array($cache, ['database', 'none'], true) ? ['cache'] : []),
             // An autoscaling app always has a bucket: new servers fetch builds from it.
@@ -232,7 +240,7 @@ final class NewApplications
             'cache' => match (true) {
                 $cache === 'database' => null, $newCache !== null => ['new' => $newCache], in_array($cache, ['local:valkey', 'none'], true) => $cache, default => (int) $cache
             },
-            'storage' => $storage, 'env' => $env, 'previews' => (bool) ($in['previews'] ?? false), 'backups' => ! $static && (bool) ($in['backups'] ?? false), 'steps' => $steps,
+            'storage' => $storage, 'env' => $env, 'previews' => ! $upload && (bool) ($in['previews'] ?? false), 'backups' => ! $static && (bool) ($in['backups'] ?? false), 'steps' => $steps,
             'monthly' => $this->monthly($server, $pool, $storage, $catalog, ($newDb['monthly'] ?? 0) + ($newCache['monthly'] ?? 0))];
     }
 
@@ -294,12 +302,16 @@ final class NewApplications
             }
             $hostKey = $key['line'];
         }
-        $site = $this->sites->create($organizationId, $plan['server']['node'], $plan['name'], $domain, $git['url'], $plan['branch'], $hostKey, $plan['project']);
-        if ($plan['runtime'] !== Runtimes::PHP) {
-            $site = $this->sites->setRuntime($site, $plan['runtime'], $plan['runtime_config']);
+        if ($git['source'] === 'upload') {
+            $site = $this->sites->createUpload($organizationId, $plan['server']['node'], $plan['name'], $domain, $plan['project']);
+        } else {
+            $site = $this->sites->create($organizationId, $plan['server']['node'], $plan['name'], $domain, $git['url'], $plan['branch'], $hostKey, $plan['project']);
+            if ($plan['runtime'] !== Runtimes::PHP) {
+                $site = $this->sites->setRuntime($site, $plan['runtime'], $plan['runtime_config']);
+            }
+            // Deploy on push: by webhook, or for a public repository we do not own, by looking every five minutes.
+            $site = $this->sites->setGitSource($site, $git['source'], true);
         }
-        // Deploy on push: by webhook, or for a public repository we do not own, by looking every five minutes.
-        $site = $this->sites->setGitSource($site, $git['source'], true);
         DB::table('sites')->where('id', $site->id)->update(['compute' => $plan['compute'], 'provider' => $plan['provider'],
             'backups' => $plan['backups'], 'pr_previews_base' => $plan['previews'] ? $plan['branch'] : null, 'root_dir' => $plan['root_dir'] === '' ? null : $plan['root_dir'], 'updated_at' => now()]);
         // None: nothing installed, nothing injected; the default SQLite and database-backed settings are dropped.
@@ -333,7 +345,7 @@ final class NewApplications
     {
         return DB::table('nodes')->where('organization_id', $organizationId)->whereNull('archived_at')
             ->when($provider !== null, fn ($q) => $q->where('provider', $provider))
-            ->where(fn ($q) => $q->whereNull('role')->orWhereNotIn('role', ['preview', 'ingress', \App\Lib\Providers\Incus\IncusHost::ROLE]))
+            ->where(fn ($q) => $q->whereNull('role')->orWhereNotIn('role', ['preview', 'ingress', IncusHost::ROLE]))
             ->whereNotIn('node_id', DB::table('site_nodes')->whereNotNull('autoscale_pool_id')->select('node_id'))
             ->orderBy('node_id')->pluck('node_id')->map(fn ($n) => ['id' => $n, 'name' => strstr($n, '.', true) ?: $n])->all();
     }
@@ -353,7 +365,7 @@ final class NewApplications
     {
         $attributes = DB::table('resources')->where('organization_id', $organizationId)->where('type', 'server')
             ->where('slug', strstr($nodeId, '.', true) ?: $nodeId)->value('attributes');
-        $ip = \App\Lib\Providers\Incus\Ingress::ipv4ForNode($organizationId, $nodeId) ?? ProviderServer::publicAddress(json_decode((string) $attributes, true) ?: []);
+        $ip = Ingress::ipv4ForNode($organizationId, $nodeId) ?? ProviderServer::publicAddress(json_decode((string) $attributes, true) ?: []);
 
         return $ip ?? DB::table('enrollment_grants')->where('node_id', $nodeId)->whereNotNull('consumed_by_ip')->orderByDesc('id')->value('consumed_by_ip');
     }

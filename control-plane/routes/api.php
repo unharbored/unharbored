@@ -57,6 +57,11 @@ Route::get('/agent/{platform}', [AgentDownloadController::class, 'show'])
 Route::get('/agent/{platform}/sha256', [AgentDownloadController::class, 'checksum'])
     ->name('agent.checksum');
 
+// A saved static version, for the server that is deploying it: a signed address that lasts five minutes.
+Route::get('/static/{version}', [\App\Http\Controllers\StaticVersionDownloadController::class, 'show'])
+    ->whereNumber('version')->middleware(['signed', 'throttle:30,1'])
+    ->name('static.version');
+
 /*
  * GitHub webhook deliveries for one organisation's app. Authenticated by the
  * HMAC signature over the body, with the secret GitHub issued at setup.

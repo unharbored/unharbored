@@ -54,6 +54,7 @@ use App\Lib\Sites\Previews;
 use App\Lib\Sites\Runtimes;
 use App\Lib\Sites\SiteBackups;
 use App\Lib\Sites\Sites;
+use App\Lib\Sites\StaticVersions;
 use App\Lib\Vault\Vault;
 use Closure;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -82,15 +83,18 @@ final class OperationRunner
         private readonly AgentUpgrade $agentUpgrade,
     ) {}
 
-    public function queueDeploy(int $siteId, string $trigger, string $actor, ?string $commit = null): int
+    public function queueDeploy(int $siteId, string $trigger, string $actor, ?string $commit = null, ?int $version = null): int
     {
-        return $this->queue($this->recordDeploy($siteId, $trigger, $actor, $commit));
+        return $this->queue($this->recordDeploy($siteId, $trigger, $actor, $commit, $version));
     }
 
     /** Records a deploy without queueing it, for a command to run inline. */
-    public function recordDeploy(int $siteId, string $trigger, string $actor, ?string $commit = null): int
+    public function recordDeploy(int $siteId, string $trigger, string $actor, ?string $commit = null, ?int $version = null): int
     {
         $site = $this->site($siteId);
+        if ($version !== null && app(StaticVersions::class)->find($site, $version) === null) {
+            throw new \InvalidArgumentException("{$site->name} has no version {$version}.");
+        }
         if (Runtimes::runtime($site) !== 'static') {
             $this->refuseOnFreebsd((string) $site->node_id, 'A PHP, Laravel, Node or Go application');
         }
@@ -99,7 +103,7 @@ final class OperationRunner
         return $this->operations->create(
             organizationId: $site->organization_id,
             kind: 'deploy',
-            title: "Deploy {$site->name}",
+            title: $version !== null ? "Deploy {$site->name} version {$version}" : "Deploy {$site->name}",
             trigger: $trigger,
             actor: $actor,
             stages: ContainerApps::deployStages($site),
@@ -107,7 +111,7 @@ final class OperationRunner
             nodeId: $site->node_id,
             releaseId: Deployer::releaseId($now, $site->branch),
             commit: $commit,
-            meta: ['now' => $now],
+            meta: ['now' => $now] + ($version !== null ? ['version' => $version] : []),
         );
     }
 
@@ -1329,7 +1333,9 @@ final class OperationRunner
         }
 
         $site = $this->site((int) $operation->site_id);
-        $log('done', "{$site->name} is live at https://{$site->domain}/");
+        $log('done', StaticVersions::isUpload($site)
+            ? "{$site->name} has its address, {$site->domain}. Add its files on the application's Files tab; HTTPS can be turned on from Domain & HTTPS once the first version is live."
+            : "{$site->name} is live at https://{$site->domain}/");
 
         return [];
     }
@@ -1353,10 +1359,13 @@ final class OperationRunner
     private function deploy(object $operation, Closure $stage, Closure $log): array
     {
         $meta = json_decode((string) $operation->meta, true) ?: [];
+        $site = $this->site((int) $operation->site_id);
         try {
-            $result = $this->deployer->actingAs($this->actorOf($operation))->deploy($this->site((int) $operation->site_id), $stage, $meta['now'] ?? null, $log);
+            // A version chosen on the Files tab goes live in place of the newest one.
+            $chosen = isset($meta['version']) ? app(StaticVersions::class)->find($site, (int) $meta['version']) : null;
+            $result = $this->deployer->actingAs($this->actorOf($operation))->withVersion($chosen)->deploy($site, $stage, $meta['now'] ?? null, $log);
         } finally {
-            $this->deployer->actingAs(null);
+            $this->deployer->actingAs(null)->withVersion(null);
         }
 
         return ['release_id' => $result['release'], 'commit' => $result['commit']];
