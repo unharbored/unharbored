@@ -6,7 +6,7 @@ namespace Tests\Feature\Sites;
 
 use App\Lib\Audit\AuditLog;
 use App\Lib\Gateway\GatewayClient;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Sites\Deployer;
 use App\Lib\Sites\Sites;
 use App\Lib\Vault\KeyManager;
@@ -52,7 +52,7 @@ final class WorkerRolesTest extends TestCase
 
     private function supervisorConf(stdClass $site, string $node): string
     {
-        $deployer = new Deployer($this->sites(), new GatewayClient('http://gateway.test', 'secret', new HttpFactory, new AuditLog), new AuditLog, new GitHubApp(new HttpFactory, $this->app->make(Vault::class), new AuditLog));
+        $deployer = new Deployer($this->sites(), new GatewayClient('http://gateway.test', 'secret', new HttpFactory, new AuditLog), new AuditLog, new GitHub(new HttpFactory, $this->app->make(Vault::class), new AuditLog));
         $steps = array_column($deployer->afterSwitchRecipe(Sites::on($site, $node))['steps'], null, 'id');
 
         // A server with no processes has no file at all.

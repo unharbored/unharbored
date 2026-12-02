@@ -241,19 +241,17 @@ final class GitHostsTest extends TestCase
         $this->app->make(GitSources::class)->inspect('org-1', 'https://down.example.com/team/app');
     }
 
-    public function test_a_github_repository_the_app_can_read_uses_the_app(): void
+    public function test_a_github_repository_the_connected_account_can_read_is_read_through_it(): void
     {
-        DB::table('github_apps')->insert(['organization_id' => 'org-1', 'app_id' => 1, 'slug' => 's', 'owner' => 'acme-dev', 'html_url' => 'h', 'created_at' => now(), 'updated_at' => now()]);
-        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
-        openssl_pkey_export($key, $pem);
-        app(Vault::class)->put('org-1', 'github:app_private_key', $pem);
-        $this->web['https://api.github.com/repos/acme-dev/shop/installation'] = ['status' => 200, 'body' => json_encode(['id' => 7, 'account' => ['login' => 'acme-dev']]), 'type' => 'application/json'];
-        $this->app->forgetInstance(\App\Lib\GitHub\GitHubApp::class);
+        DB::table('github_connections')->insert(['organization_id' => 'org-1', 'login' => 'acme-dev', 'created_at' => now(), 'updated_at' => now()]);
+        app(Vault::class)->put('org-1', 'github:oauth_token', 'gho_test');
+        $this->web['https://api.github.com/repos/acme-dev/shop'] = ['status' => 200, 'body' => json_encode(['full_name' => 'acme-dev/shop', 'default_branch' => 'main']), 'type' => 'application/json'];
+        $this->app->forgetInstance(\App\Lib\GitHub\GitHub::class);
         $this->app->forgetInstance(GitSources::class);
 
         $found = $this->app->make(GitSources::class)->inspect('org-1', 'acme-dev/shop');
 
-        $this->assertSame(['github_app', 'git@github.com:acme-dev/shop.git'], [$found['source'], $found['url']]);
+        $this->assertSame(['github', 'git@github.com:acme-dev/shop.git'], [$found['source'], $found['url']]);
     }
 
     public function test_a_public_repository_is_read_for_what_it_holds_where_the_host_serves_raw_files(): void
@@ -327,9 +325,9 @@ final class GitHostsTest extends TestCase
 
         foreach ([
             [['url' => 'https://git.example.com/team/app.git', 'source' => 'weird'], [], 'repository: choose the repository again'],
-            [['url' => 'https://git.example.com/team/app.git', 'source' => 'github_app'], [], 'repository: choose the repository again'],
+            [['url' => 'https://git.example.com/team/app.git', 'source' => 'github'], [], 'repository: choose the repository again'],
             [['url' => 'file:///etc/passwd', 'source' => 'https'], [], 'repository:'],
-            [$git, ['previews' => true], 'previews: pull request previews need the GitHub App'],
+            [$git, ['previews' => true], 'previews: pull request previews need GitHub connected'],
         ] as [$g, $over, $message]) {
             try {
                 $plans->plan('org-1', $this->answers($g, $over));

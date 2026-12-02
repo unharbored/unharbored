@@ -6,7 +6,7 @@ namespace Tests\Feature\Sites;
 
 use App\Lib\Audit\AuditLog;
 use App\Lib\Gateway\GatewayClient;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Operations\OperationRunner;
 use App\Lib\Sites\Deployer;
 use App\Lib\Sites\Runtimes;
@@ -78,7 +78,7 @@ final class StaticUploadsTest extends TestCase
     private function deployer(): Deployer
     {
         return new Deployer($this->sites(), new GatewayClient('http://gw.test', 't', $this->http, new AuditLog), new AuditLog,
-            new GitHubApp($this->http, $this->app->make(Vault::class), new AuditLog));
+            new GitHub($this->http, $this->app->make(Vault::class), new AuditLog));
     }
 
     private function uploadSite(): stdClass

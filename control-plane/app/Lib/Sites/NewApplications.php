@@ -75,11 +75,11 @@ final class NewApplications
         // Files pasted or uploaded in the console: no repository, no branch, no deploy key and nothing to wait for.
         $upload = ($in['source'] ?? 'git') === 'upload';
         [$repository, $git] = $upload ? ['', ['url' => '', 'source' => 'upload', 'host' => '', 'fingerprint' => null]] : self::resolveGit($in);
-        if (! $upload && ($in['previews'] ?? false) && $git['source'] !== 'github_app') {
-            throw new InvalidArgumentException('previews: pull request previews need the GitHub App to read this repository.');
+        if (! $upload && ($in['previews'] ?? false) && $git['source'] !== 'github') {
+            throw new InvalidArgumentException('previews: pull request previews need GitHub connected, so Unharbored can add the webhook to this repository.');
         }
         $branch = trim((string) ($in['branch'] ?? '')) ?: 'main';
-        // Where the repository can be read now (public, or through the GitHub App) the branch must be one of its own. A private
+        // Where the repository can be read now (public, or through the connected GitHub account) the branch must be one of its own. A private
         // repository cannot be read until its deploy key is added; that step checks the branch then.
         if (! $upload && $git['source'] !== 'deploy_key') {
             $known = app(GitSources::class)->branches($organizationId, $git['url'], $git['source']);
@@ -206,7 +206,7 @@ final class NewApplications
 
         // A private repository waits here until its deploy key has been added on the host.
         // An upload site has nothing to deploy until its first files are saved, so it stops once it has an address; HTTPS follows the first deploy.
-        $steps = $upload ? [...($server['mode'] === 'new' ? ['server'] : []), 'address'] : [...($server['mode'] === 'new' ? ['server'] : []), 'address', ...($git['source'] === 'deploy_key' ? ['access'] : []),
+        $steps = $upload ? [...($server['mode'] === 'new' ? ['server'] : []), 'address'] : [...($server['mode'] === 'new' ? ['server'] : []), 'address', ...(in_array($git['source'], ['deploy_key', 'github'], true) ? ['access'] : []),
             ...($newDb ? ['cluster-db'] : []), ...($newCache ? ['cluster-cache'] : []),
             ...(! in_array($database, ['sqlite', 'none'], true) ? ['database'] : []), ...(! in_array($cache, ['database', 'none'], true) ? ['cache'] : []),
             // An autoscaling app always has a bucket: new servers fetch builds from it.
@@ -245,7 +245,7 @@ final class NewApplications
     }
 
     /**
-     * Where the code is, from the wizard's answers: a repository on any host (the wizard resolved how it is reached), or a GitHub App
+     * Where the code is, from the wizard's answers: a repository on any host (the wizard resolved how it is reached), or a GitHub
      * repository by name. Shared with the container wizard.
      *
      * @param  array<string, mixed>  $in
@@ -253,7 +253,7 @@ final class NewApplications
      */
     public static function resolveGit(array $in): array
     {
-        // Code from a repository on any host (the wizard resolved how it is reached), or, as always, a GitHub App repository by name.
+        // Code from a repository on any host (the wizard resolved how it is reached), or, as always, a GitHub repository by name, read through the connected account.
         $given = $in['git'] ?? null;
         if (is_array($given) && trim((string) ($given['url'] ?? '')) !== '') {
             try {
@@ -262,7 +262,7 @@ final class NewApplications
                 throw new InvalidArgumentException('repository: '.$e->getMessage());
             }
             $how = (string) ($given['source'] ?? '');
-            if (! in_array($how, ['github_app', 'https', 'deploy_key'], true) || ($how === 'github_app' && ! $repo->isGitHub())) {
+            if (! in_array($how, ['github', 'https', 'deploy_key'], true) || ($how === 'github' && ! $repo->isGitHub())) {
                 throw new InvalidArgumentException('repository: choose the repository again.');
             }
             $repository = $repo->display();
@@ -272,7 +272,7 @@ final class NewApplications
             if (! preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#', $repository)) {
                 throw new InvalidArgumentException('repository: pick a repository.');
             }
-            $git = ['url' => "git@github.com:{$repository}.git", 'source' => 'github_app', 'host' => 'github.com', 'fingerprint' => null];
+            $git = ['url' => "git@github.com:{$repository}.git", 'source' => 'github', 'host' => 'github.com', 'fingerprint' => null];
         }
 
         return [$repository, $git];
@@ -310,7 +310,7 @@ final class NewApplications
                 $site = $this->sites->setRuntime($site, $plan['runtime'], $plan['runtime_config']);
             }
             // Deploy on push: by webhook, or for a public repository we do not own, by looking every five minutes.
-            $site = $this->sites->setGitSource($site, $git['source'], true);
+            $site = $this->sites->setGitSource($site, $git['source'] === 'github' ? 'deploy_key' : $git['source'], true);
         }
         DB::table('sites')->where('id', $site->id)->update(['compute' => $plan['compute'], 'provider' => $plan['provider'],
             'backups' => $plan['backups'], 'pr_previews_base' => $plan['previews'] ? $plan['branch'] : null, 'root_dir' => $plan['root_dir'] === '' ? null : $plan['root_dir'], 'updated_at' => now()]);

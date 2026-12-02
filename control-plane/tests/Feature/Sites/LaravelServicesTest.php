@@ -6,7 +6,7 @@ namespace Tests\Feature\Sites;
 
 use App\Lib\Audit\AuditLog;
 use App\Lib\Gateway\GatewayClient;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Sites\Deployer;
 use App\Lib\Sites\LaravelServices;
 use App\Lib\Sites\Sites;
@@ -53,7 +53,7 @@ final class LaravelServicesTest extends TestCase
     /** @return array<string, array<string, mixed>> the after-switch steps by id */
     private function afterSwitch(stdClass $site): array
     {
-        $deployer = new Deployer($this->sites(), new GatewayClient('http://gateway.test', 'secret', new HttpFactory, new AuditLog), new AuditLog, new GitHubApp(new HttpFactory, $this->app->make(Vault::class), new AuditLog));
+        $deployer = new Deployer($this->sites(), new GatewayClient('http://gateway.test', 'secret', new HttpFactory, new AuditLog), new AuditLog, new GitHub(new HttpFactory, $this->app->make(Vault::class), new AuditLog));
 
         return array_column($deployer->afterSwitchRecipe($site)['steps'], null, 'id');
     }

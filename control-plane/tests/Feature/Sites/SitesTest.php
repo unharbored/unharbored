@@ -7,7 +7,7 @@ namespace Tests\Feature\Sites;
 use App\Lib\Audit\Actor;
 use App\Lib\Audit\AuditLog;
 use App\Lib\Gateway\GatewayClient;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Sites\Deployer;
 use App\Lib\Sites\Sites;
 use App\Lib\Vault\KeyManager;
@@ -42,9 +42,9 @@ final class SitesTest extends TestCase
         $this->app->forgetInstance(Vault::class);
     }
 
-    private function github(?HttpFactory $http = null): GitHubApp
+    private function github(?HttpFactory $http = null): GitHub
     {
-        return new GitHubApp($http ?? new HttpFactory, $this->app->make(Vault::class), new AuditLog);
+        return new GitHub($http ?? new HttpFactory, $this->app->make(Vault::class), new AuditLog);
     }
 
     private function sites(): Sites

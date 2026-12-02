@@ -33,8 +33,9 @@ return [
     // The address this server connects out from, shown where a user must allow it through a firewall (SSH to their own server).
     'outbound_ip' => env('CONTROL_PLANE_OUTBOUND_IP'),
 
-    // GitHub accounts (besides the app's owner) whose installations of the GitHub App we use, comma separated. Needed once the app is public.
-    'github_allowed_accounts' => env('GITHUB_ALLOWED_ACCOUNTS', ''),
+    // The one GitHub OAuth app for this instance: a team presses "Connect GitHub" and authorises it. See docs/self-hosting.md.
+    'github_client_id' => env('GITHUB_CLIENT_ID', ''),
+    'github_client_secret' => env('GITHUB_CLIENT_SECRET', ''),
 
     'server_name' => env('CONTROL_PLANE_SERVER_NAME', 'control-plane.local'),
 

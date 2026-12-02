@@ -9,6 +9,7 @@ use App\Lib\Auth\Projects;
 use App\Lib\Cloud\DatabaseClusters;
 use App\Lib\Git\GitPush;
 use App\Lib\Git\GitRepo;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Operations\Present;
 use App\Lib\Providers\Catalog;
 use App\Lib\Providers\Providers;
@@ -464,7 +465,7 @@ final class SettingsPage
             'hookScript' => $row->git_source === 'deploy_key' ? GitPush::postReceiveScript($row->branch, $hook) : null,
             'hostKey' => $row->git_host_key ?? ($row->git_source === 'deploy_key' ? 'built in for github.com' : null),
             'push' => (bool) $row->push_to_deploy,
-            'appReady' => DB::table('github_apps')->where('organization_id', $row->organization_id)->exists(),
+            'appReady' => app(GitHub::class)->connected($row->organization_id),
         ];
     }
 

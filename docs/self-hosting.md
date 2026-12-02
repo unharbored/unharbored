@@ -16,7 +16,7 @@ path from nothing to a first deployed application.
 | A DigitalOcean account | Servers, managed databases, load balancers and Spaces are created in it. Everything is yours; Unharbored holds an API token. |
 | A DigitalOcean personal access token, full access | Read once from a prompt, kept encrypted in the vault, verified before it is stored. |
 | A domain whose DNS you control | Two names point at the management server: one for the console, one for agents. A third, a wildcard, is optional for previews. |
-| A GitHub account | Unharbored creates its own GitHub App in it (read-only code access) to clone repositories and hear pushes and pull requests. |
+| A GitHub account (optional) | An OAuth app in it lets teams pick repositories from a list and have deploy keys and push webhooks added for them. |
 | On your machine: Go 1.23+, Node 20+ with npm, PHP 8.4 with Composer, `rsync`, `ssh` | `provision.sh` builds the agent, the gateway and the console's JavaScript locally and copies everything up. |
 
 Costs to you on DigitalOcean: the management server (the smallest Droplet,
@@ -107,17 +107,30 @@ second tells the gateway about the team, so its agents can connect.
 The first team is `org-1`; use that id here. Once it exists you can also
 add or replace cloud provider keys in the console under Account → Providers.
 
-## 5. Connect GitHub
+## 5. Set up GitHub sign-in (optional)
 
-```bash
-scripts/mgmt/artisan.sh github:setup org-1
+This lets a team pick repositories from a list, as Forge does. Without it you
+can still deploy any public repository, or a private one with a deploy key you
+add yourself.
+
+On GitHub, create an OAuth app (Settings, Developer settings, OAuth Apps, New):
+
+- **Homepage URL:** your control plane's address.
+- **Authorization callback URL:** `https://<your control plane>/github/callback`
+
+Put its client id and a new client secret in the control plane's `.env`, then
+reload PHP:
+
+```
+GITHUB_CLIENT_ID=...
+GITHUB_CLIENT_SECRET=...
 ```
 
-It prints a link that works once, for 30 minutes. Open it signed in to
-GitHub: it creates a private GitHub App in your account with read-only
-access to code and pull requests, and subscribes it to pushes and pull
-requests. Then install the app on the repositories you want to deploy
-(GitHub offers this straight after; later, from the app's settings page).
+Each team then presses **Connect GitHub** under Account, GitHub. GitHub asks
+for access to the repositories, including private ones; that token stays on the
+control plane. For each application, Unharbored adds a read-only deploy key and
+a push webhook to its repository, which needs admin access there. Servers only
+ever hold the deploy key.
 
 ## 6. Your first server and application
 

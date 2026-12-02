@@ -78,7 +78,7 @@ final class AccountController
             'sshKeys' => fn () => $tab === 'keys' ? $this->sshKeys() : null,
             'providers' => fn () => $tab === 'providers' ? $this->providerPanels() : null,
             'composer' => fn () => $tab === 'composer' ? $this->composerScopes() : null,
-            'github' => fn () => $tab === 'github' ? $this->githubAccounts() : null,
+            'github' => fn () => $tab === 'github' ? $this->githubConnection() : null,
         ]);
     }
 
@@ -202,42 +202,10 @@ final class AccountController
             ->reject(fn ($u) => $invited->contains(strtolower($u->email)))->values();
     }
 
-    /** @return array{install_url: string, accounts: list<array<string, mixed>>, error: ?string}|null null when the GitHub App is not set up */
-    private function githubAccounts(): ?array
+    /** @return array{configured: bool, login: ?string} */
+    private function githubConnection(): array
     {
-        if (! DB::table('github_apps')->where('organization_id', Org::id())->exists()) {
-            return null;
-        }
-        try {
-            return app(\App\Lib\GitHub\GitHubApp::class)->accounts(Org::id()) + ['error' => null];
-        } catch (\Throwable $e) {
-            return ['install_url' => '', 'accounts' => [], 'error' => 'GitHub would not list the accounts: '.$e->getMessage()];
-        }
-    }
-
-    public function approveGithub(Request $request): RedirectResponse
-    {
-        Gate::authorize('connections');
-        $login = $this->githubLogin($request);
-        app(\App\Lib\GitHub\GitHubApp::class)->approveAccount(Org::id(), $login, $this->actor($request));
-        Cache::forget('new-app:repos:'.Org::id());
-
-        return back()->with('status', "Using the repositories of {$login}.");
-    }
-
-    public function removeGithub(Request $request): RedirectResponse
-    {
-        Gate::authorize('connections');
-        $login = $this->githubLogin($request);
-        app(\App\Lib\GitHub\GitHubApp::class)->unapproveAccount(Org::id(), $login, $this->actor($request));
-        Cache::forget('new-app:repos:'.Org::id());
-
-        return back()->with('status', "No longer using the repositories of {$login}.");
-    }
-
-    private function githubLogin(Request $request): string
-    {
-        return $request->validate(['login' => ['required', 'regex:/^[A-Za-z0-9-]{1,39}$/']])['login'];
+        return ['configured' => \App\Lib\GitHub\GitHub::configured(), 'login' => app(\App\Lib\GitHub\GitHub::class)->find(Org::id())->login ?? null];
     }
 
     public function addKey(Request $request): RedirectResponse

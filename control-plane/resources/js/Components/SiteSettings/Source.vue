@@ -10,7 +10,7 @@ import { useSiteSettings } from '../../composables/useSiteSettings';
 const props = defineProps({ site: Object, data: Object });
 const { send, lookup, error } = useSiteSettings(() => props.site.id);
 
-const sourceText = { github_app: 'Cloned with the GitHub App', https: 'Public: cloned with no login' };
+const sourceText = { https: 'Public: cloned with no login' };
 const branch = ref(props.site.branch);
 const root = ref(props.data.root ?? '');
 // Read from the host when the tab opens; until then, or if it cannot be read, the name is typed.
@@ -54,8 +54,8 @@ const togglePush = (on) => send('push', { on });
         <pre class="whitespace-pre-wrap overflow-x-auto rounded-[10px] border border-line-strong bg-sidebar p-3 font-mono text-[12.5px] leading-[1.75] text-[var(--log-text)] break-all mt-1.5">{{ data.hook }}</pre></div>
       <div v-if="data.hookScript"><span class="font-mono text-[10px] tracking-[0.18em] text-muted uppercase">Plain Git server</span> <span class="text-faint text-[13px]">· no web hooks there? Save this as <span class="font-mono">hooks/post-receive</span> in the bare repository and make it executable</span>
         <pre class="whitespace-pre-wrap overflow-x-auto rounded-[10px] border border-line-strong bg-sidebar p-3 font-mono text-[12.5px] leading-[1.75] text-[var(--log-text)] break-all mt-1.5">{{ data.hookScript }}</pre></div>
-      <div v-if="data.source !== 'github_app' && data.gitHost === 'github.com' && data.appReady" class="flex flex-wrap gap-2"><Btn small @click="send('github-app')">Clone with the GitHub App instead</Btn></div>
+      <div v-if="data.source === 'deploy_key' && data.gitHost === 'github.com' && data.appReady" class="flex flex-wrap gap-2"><Btn small @click="send('github')">Add the deploy key and webhook on GitHub</Btn></div>
       <FormError :message="error('source')" />
-      <span class="text-faint text-[13px]">With the GitHub App, each clone uses a one-hour, read-only token for this repository. Nothing long-lived is stored on the server. A deploy key stays on the server, read-only for one repository.</span>
+      <span class="text-faint text-[13px]">The deploy key stays on the server, read-only for this one repository; no GitHub account access ever reaches the server. When GitHub is connected, Unharbored adds the key and the webhook for you.</span>
   </Panel>
 </template>

@@ -6,7 +6,7 @@ namespace Tests\Feature\Sites;
 
 use App\Lib\Audit\AuditLog;
 use App\Lib\Gateway\GatewayClient;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Sites\Deployer;
 use App\Lib\Sites\Sites;
 use App\Lib\Vault\KeyManager;
@@ -43,7 +43,7 @@ final class PhpVersionTest extends TestCase
 
     private function deployer(): Deployer
     {
-        return new Deployer($this->app->make(Sites::class), $this->app->make(GatewayClient::class), new AuditLog(), $this->app->make(GitHubApp::class));
+        return new Deployer($this->app->make(Sites::class), $this->app->make(GatewayClient::class), new AuditLog(), $this->app->make(GitHub::class));
     }
 
     public function test_an_application_defaults_to_the_platform_php(): void

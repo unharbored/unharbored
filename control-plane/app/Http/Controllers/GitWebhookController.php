@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Lib\Git\GitPush;
 use App\Lib\Operations\OperationRunner;
+use App\Lib\Sites\Previews;
 use App\Lib\Sites\Sites;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -31,6 +32,15 @@ final class GitWebhookController
         $headers = [];
         foreach ($request->headers->all() as $name => $values) {
             $headers[strtolower((string) $name)] = (string) ($values[0] ?? '');
+        }
+        // A pull request opened or closed on GitHub: the preview for it. Signed with this application's secret.
+        if (($headers['x-github-event'] ?? '') === 'pull_request') {
+            if (! hash_equals('sha256='.hash_hmac('sha256', $request->getContent(), $secret), $headers['x-hub-signature-256'] ?? '')) {
+                return response()->json(['ignored' => 'its signature was wrong']);
+            }
+            $result = app(Previews::class)->pullRequest($row->organization_id, json_decode($request->getContent(), true) ?: [], (int) $row->id);
+
+            return response()->json($result, $result['previews'] === [] ? 200 : 202);
         }
         $push = GitPush::parse($headers, $request->getContent(), json_decode($request->getContent(), true) ?: [], $secret);
         if ($push === null) {

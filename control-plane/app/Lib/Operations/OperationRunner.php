@@ -20,6 +20,7 @@ use App\Lib\Gateway\GatewayClient;
 use App\Lib\Git\GitRemote;
 use App\Lib\Git\GitRepo;
 use App\Lib\Git\GitSources;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Providers\Custom\SshAdoption;
 use App\Lib\Providers\Incus\IncusHost;
 use App\Lib\Providers\Incus\Ingress;
@@ -1241,6 +1242,16 @@ final class OperationRunner
             // thing the user has to do, so it is said once, in the log.
             if ($step === 'access') {
                 $repo = GitRepo::parse($site->repository);
+                // A team connected to GitHub has the key and the webhook put on the repository for it, once. Without admin there, the key is shown below to add by hand.
+                if (! ($meta['github_tried'] ?? false) && $repo->isGitHub() && app(GitHub::class)->connected($site->organization_id)) {
+                    $added = $this->sites->addToGitHub($site);
+                    $log('access', $added['key'] === null ? "Added the read-only deploy key to {$repo->path} on GitHub." : $added['key'].' Add the key below by hand.');
+                    if ($added['key'] === null && $added['hook'] !== null) {
+                        $log('access', $added['hook'].' Pushes will not deploy until the webhook is added; Deploy still works.');
+                    }
+                    $meta['github_tried'] = true;
+                    $this->operations->mergeMeta($id, ['github_tried' => true]);
+                }
                 $private = (string) $this->sites->deployKey($site);
                 if ($private !== '' && app(GitRemote::class)->accepts($repo, $private)) {
                     // The key works; the branch must exist before anything is built, and can be changed in Source settings meanwhile.

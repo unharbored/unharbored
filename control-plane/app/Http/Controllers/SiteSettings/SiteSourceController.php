@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\SiteSettings;
 
 use App\Lib\Git\GitSources;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Sites\Sites;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -26,19 +26,17 @@ final class SiteSourceController extends SiteSettingsBase
         return $this->saved('Push to deploy '.($on ? 'turned on.' : 'turned off.'));
     }
 
-    /** Switches cloning to the GitHub App, after proving it can read the repository. */
-    public function useGitHubApp(int $site): RedirectResponse
+    /** Puts the application's deploy key and push webhook on its GitHub repository, as the connected account. */
+    public function setUpGitHub(int $site): RedirectResponse
     {
         Gate::authorize('edit');
         $row = $this->row($site);
-        try {
-            app(GitHubApp::class)->installationToken($row->organization_id, GitHubApp::fullName($row->repository));
-        } catch (\Throwable $e) {
-            throw ValidationException::withMessages(['source' => $e->getMessage()]);
+        $result = app(Sites::class)->addToGitHub($row);
+        if ($result['key'] !== null || $result['hook'] !== null) {
+            throw ValidationException::withMessages(['source' => $result['key'] ?? $result['hook']]);
         }
-        app(Sites::class)->setGitSource($row, 'github_app', (bool) $row->push_to_deploy);
 
-        return $this->saved('Now cloning through the GitHub App. The deploy key on GitHub can be removed.');
+        return $this->saved('The deploy key and the push webhook are on GitHub.');
     }
 
     /** The repository's branches, default first, read the way the application clones it; an empty list when it cannot be read. */

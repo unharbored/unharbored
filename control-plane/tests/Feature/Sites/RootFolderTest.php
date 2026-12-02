@@ -6,7 +6,7 @@ namespace Tests\Feature\Sites;
 
 use App\Lib\Audit\AuditLog;
 use App\Lib\Gateway\GatewayClient;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Sites\Deployer;
 use App\Lib\Sites\NewApplications;
 use App\Lib\Sites\Sites;
@@ -58,7 +58,7 @@ final class RootFolderTest extends TestCase
     private function deployer(): Deployer
     {
         return new Deployer($this->sites(), new GatewayClient('http://gw.test', 't', $this->http, new AuditLog), new AuditLog,
-            new GitHubApp($this->http, $this->app->make(Vault::class), new AuditLog));
+            new GitHub($this->http, $this->app->make(Vault::class), new AuditLog));
     }
 
     private function site(string $root = 'apps/web', string $runtime = 'php', array $config = []): stdClass
@@ -193,7 +193,7 @@ final class RootFolderTest extends TestCase
 
             return $http->response(['status' => 'succeeded', 'outcome_known' => true, 'detail' => ['output' => "abc\n", 'current' => 'older']]);
         }]);
-        $deployer = new Deployer($this->sites(), new GatewayClient('http://gw.test', 't', $http, new AuditLog), new AuditLog, new GitHubApp($http, $this->app->make(Vault::class), new AuditLog));
+        $deployer = new Deployer($this->sites(), new GatewayClient('http://gw.test', 't', $http, new AuditLog), new AuditLog, new GitHub($http, $this->app->make(Vault::class), new AuditLog));
 
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('the live release is unchanged');
@@ -239,7 +239,7 @@ final class RootFolderTest extends TestCase
     public function test_the_wizard_plan_checks_and_keeps_the_folder(): void
     {
         $plan = fn (array $over) => app(NewApplications::class)->plan('org-1', $over + [
-            'git' => ['source' => 'github_app', 'url' => 'git@github.com:acme/platform.git', 'host' => 'github.com', 'display' => 'acme/platform', 'fingerprint' => null],
+            'git' => ['source' => 'github', 'url' => 'git@github.com:acme/platform.git', 'host' => 'github.com', 'display' => 'acme/platform', 'fingerprint' => null],
             'name' => 'platform-web', 'repository' => 'acme/platform', 'branch' => 'main', 'server' => ['mode' => 'existing', 'node' => 'web-1.org-1'],
         ]);
 

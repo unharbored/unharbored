@@ -16,7 +16,7 @@ use Inertia\Response;
 /** The audit log, read-only: nothing here changes it. */
 final class AuditController extends Controller
 {
-    private const RESOURCES = ['site', 'node', 'credential', 'github_app', 'repository', 'resource'];
+    private const RESOURCES = ['site', 'node', 'credential', 'github', 'repository', 'resource'];
 
     public function index(Request $request): Response
     {

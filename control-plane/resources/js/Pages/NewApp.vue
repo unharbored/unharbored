@@ -91,7 +91,7 @@ const suggestion = computed(() => {
     return config.map(([k, v]) => `${k} ${typeof v === 'boolean' ? 'on' : v}`).join(', ');
 });
 const visibleRepos = computed(() => (opts.value.repos ?? []).filter((r) => (s.account === '' || r.full_name.startsWith(`${s.account}/`)) && (s.filter === '' || r.full_name.toLowerCase().includes(s.filter.toLowerCase()))));
-// One way to choose at a time: from the GitHub App's list, or by typing an address.
+// One way to choose at a time: from your GitHub list, or by typing an address.
 const fromList = ref(null);
 const listing = computed(() => fromList.value ?? !!opts.value.appReady);
 const noServer = computed(() => opts.value.providers && opts.value.method === 'ssh' && opts.value.providers.length <= 1 && (opts.value.servers ?? []).length === 0);
@@ -257,7 +257,7 @@ const monthly = computed(() => review.value.monthly ?? { low: 0, high: 0 });
       </div>
     </template>
 
-    <Panel v-if="!s.upload" title="Repository" :note="listing ? 'From your GitHub App' : 'Any repository on any Git host'">
+    <Panel v-if="!s.upload" title="Repository" :note="listing ? 'From your GitHub account' : 'Any repository on any Git host'">
         <span v-if="!opts.appReady" class="text-[13px] text-faint">GitHub is not connected, so your repositories cannot be listed here (an owner can connect it under Account, GitHub). You can still paste any repository's address below.</span>
         <template v-if="listing">
           <span v-if="opts.error" class="text-failed">{{ opts.error }}</span>
@@ -268,7 +268,7 @@ const monthly = computed(() => review.value.monthly ?? { low: 0, high: 0 });
               <span>{{ s.repo === r.full_name && !hasGit ? '● ' : '' }}{{ r.full_name }}</span><span class="text-faint">{{ r.private ? 'private' : 'public' }}</span>
             </button>
           </div>
-          <span class="text-[13px] text-faint">Not listed? Give the GitHub App access to it on GitHub, then reload. Or <a href="#" @click.prevent="fromList = false">use an address from any Git host</a>.</span>
+          <span class="text-[13px] text-faint">Not listed? An organisation's repositories show once the organisation lets Unharbored see them on GitHub; then reload. Or <a href="#" @click.prevent="fromList = false">use an address from any Git host</a>.</span>
         </template>
         <template v-else>
         <div :class="formRow">

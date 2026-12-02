@@ -9,6 +9,7 @@ use App\Lib\Auth\Org;
 use App\Lib\Auth\Projects;
 use App\Lib\Git\GitRemote;
 use App\Lib\Git\GitRepo;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Operations\Present;
 use App\Lib\Providers\Incus\IncusHost;
 use App\Lib\Providers\Providers;
@@ -90,8 +91,9 @@ final class SitesController extends Controller
         } catch (\InvalidArgumentException $e) {
             throw ValidationException::withMessages(['newName' => $e->getMessage()]);
         }
-        if ($request->boolean('app') && DB::table('github_apps')->where('organization_id', Org::id())->exists()) {
-            app(Sites::class)->setGitSource($site, 'github_app', true);
+        if ($request->boolean('app') && app(GitHub::class)->connected(Org::id())) {
+            app(Sites::class)->setGitSource($site, 'deploy_key', true);
+            app(Sites::class)->addToGitHub($site);
         }
 
         // The settings page is not an Inertia page yet: a full visit, not an XHR redirect.
@@ -124,14 +126,14 @@ final class SitesController extends Controller
         return [
             'hasServer' => $hasServer || $cloud !== [],
             'hasCloud' => $cloud !== [],
-            'hasGitHub' => DB::table('github_apps')->where('organization_id', $org)->exists(),
+            'hasGitHub' => app(GitHub::class)->connected($org),
             'hasSites' => DB::table('sites')->where('organization_id', $org)->exists(),
             'hasAlerts' => app(Vault::class)->has($org, Alerts::WEBHOOK_SECRET) || DB::table('organizations')->where('id', $org)->value('alert_email') !== null,
             'hasTeam' => DB::table('memberships')->where('organization_id', $org)->count() > 1,
         ];
     }
 
-    /** Servers a site can be put on, and whether the GitHub App can clone. @return array<string, mixed> */
+    /** Servers a site can be put on, and whether GitHub is connected. @return array<string, mixed> */
     private function form(): array
     {
         return [
@@ -139,7 +141,7 @@ final class SitesController extends Controller
                 ->whereNotIn('node_id', DB::table('site_nodes')->whereNotNull('autoscale_pool_id')->select('node_id'))
                 ->where(fn ($q) => $q->whereNull('role')->orWhereNotIn('role', ['ingress', IncusHost::ROLE]))
                 ->orderBy('node_id')->pluck('node_id')->map(fn ($n) => ['id' => $n, 'name' => strstr($n, '.', true) ?: $n])->all(),
-            'appReady' => DB::table('github_apps')->where('organization_id', Org::id())->exists(),
+            'appReady' => app(GitHub::class)->connected(Org::id()),
         ];
     }
 
@@ -190,7 +192,7 @@ final class SitesController extends Controller
                 'type' => match (Runtimes::runtime($site)) {
                     'php' => null, 'dockerfile' => 'Dockerfile', 'image' => 'Docker image', default => Runtimes::PRESETS[Runtimes::runtime($site)]['label'] ?? null,
                 },
-                'source' => Runtimes::runtime($site) === 'image' ? 'Docker image' : ($site->git_source === 'github_app' ? 'GitHub App' : 'Deploy key'),
+                'source' => Runtimes::runtime($site) === 'image' ? 'Docker image' : 'Deploy key',
                 'push' => (bool) $site->push_to_deploy,
                 'branch' => $site->branch,
             ];

@@ -11,7 +11,7 @@ namespace App\Lib\Git;
  * A suggestion, never a decision: the wizard fills in what this finds and the
  * person can change any of it. It reads a few small files (composer.json,
  * package.json, go.mod, index.html) through a reader the caller supplies, so
- * the same code serves a GitHub App repository, a public one and a clone.
+ * the same code serves a connected GitHub repository, a public one and a clone.
  */
 final class AppDetector
 {
