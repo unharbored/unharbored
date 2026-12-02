@@ -7,9 +7,12 @@ namespace App\Http\Controllers;
 use App\Lib\Audit\Actor;
 use App\Lib\Audit\AuditLog;
 use App\Lib\Audit\Outcome;
+use App\Lib\Console\Consoles;
 use App\Lib\Gateway\GatewayClient;
+use App\Lib\Operations\Operations;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -48,7 +51,7 @@ final class GatewayEventController extends Controller
             'command.progress' => $this->progress($validated['body']),
             'node.metrics' => $this->metrics($validated['body']),
             'node.logs' => $this->logs($validated['body']),
-            'terminal.output' => app(\App\Lib\Console\Consoles::class)->output($validated['body']),
+            'terminal.output' => app(Consoles::class)->output($validated['body']),
             default => Log::info('Ignoring an unknown gateway event', ['kind' => $validated['kind']]),
         };
 
@@ -139,6 +142,19 @@ final class GatewayEventController extends Controller
      */
     private function progress(array $body): void
     {
+        // What a command prints while it runs, for the operation that sent it (the gateway hands back the log_to the
+        // control plane gave the command). Only into a running operation of the same organisation, whatever the text says:
+        // the text comes from the server, so it is shown as output and never acted on.
+        if (($body['stream'] ?? null) === 'stdout' && preg_match('/^operation:(\d+)$/', (string) ($body['log_to'] ?? ''), $m) === 1) {
+            $operations = app(Operations::class);
+            $operation = $operations->find((int) $m[1]);
+            if ($operation !== null && $operation->organization_id === ($body['organization_id'] ?? null) && $operation->status === 'running') {
+                $operations->logLines((int) $operation->id, 'output', array_slice(explode("\n", (string) ($body['text'] ?? '')), 0, 500));
+            }
+
+            return;
+        }
+
         // Deploy log lines. Not audited: they are output, not actions, and
         // writing each one into a hash-chained log would make the chain
         // enormous and no more trustworthy.
@@ -204,7 +220,7 @@ final class GatewayEventController extends Controller
                 'source' => mb_substr((string) ($line['source'] ?? '?'), 0, 128),
                 // The node's clock, but never in the future: it orders lines
                 // within a batch, and a skewed clock must not bury them.
-                'logged_at' => \Illuminate\Support\Carbon::createFromTimestampMs(min((int) ($line['ts'] ?? 0), $now->getTimestampMs()) ?: $now->getTimestampMs()),
+                'logged_at' => Carbon::createFromTimestampMs(min((int) ($line['ts'] ?? 0), $now->getTimestampMs()) ?: $now->getTimestampMs()),
                 'text' => mb_substr((string) ($line['text'] ?? ''), 0, 8192),
             ];
         }

@@ -58,6 +58,21 @@ final class OperationController extends Controller
         return back();
     }
 
+    /** Stops a running operation, or one still waiting to start. */
+    public function cancel(Request $request): RedirectResponse
+    {
+        Gate::authorize('deploy');
+        $operation = (int) $request->input('operation');
+        abort_unless(DB::table('operations')->where('organization_id', Org::id())->where('id', $operation)->exists(), 404);
+        try {
+            $message = app(OperationRunner::class)->cancel($operation, (string) $request->user()->email);
+        } catch (\InvalidArgumentException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return back()->with('status', $message);
+    }
+
     /** @return array<string, mixed> */
     private function view(int $operation): array
     {

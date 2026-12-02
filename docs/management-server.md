@@ -13,7 +13,7 @@ changed until it is back. This page is how to get it back.
 | Database | `/var/lib/cloud-manager/control-plane.sqlite` | Outside the code, so deploys never touch it |
 | Configuration | `control-plane/.env` | `VAULT_MASTER_KEY`, `APP_KEY`, `GATEWAY_TOKEN`, names |
 | Gateway | `/usr/local/bin/gateway`, `cm-gateway.service` | Re-syncs organisations on every start |
-| Queue worker | `cm-queue.service` | Runs deploys and every other operation |
+| Queue workers | `cm-queue.target` (`cm-queue@1-3`) | Run deploys and every other operation, three at a time |
 | Agent name | `agent.example.com`, nginx `cloud-manager-agent` | Organisation CA certificate; only `/api/*` and `/up` |
 | Console name | `cp.example.com`, nginx `cloud-manager-cp` | Let's Encrypt; the console, webhooks, installers |
 | Backups | `/var/lib/cloud-manager/backups`, `/etc/cron.d/cloud-manager`, Spaces bucket `cm-backups-c33afc3b` (sfo3) | Nightly at 03:17 UTC, 14 kept in each place |

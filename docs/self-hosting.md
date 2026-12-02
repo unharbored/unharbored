@@ -109,28 +109,77 @@ add or replace cloud provider keys in the console under Account → Providers.
 
 ## 5. Set up GitHub sign-in (optional)
 
-This lets a team pick repositories from a list, as Forge does. Without it you
-can still deploy any public repository, or a private one with a deploy key you
-add yourself.
+This lets a team pick repositories from a list, as Forge does, and has
+Unharbored add each application's deploy key and push-to-deploy webhook for
+it. Without it you can still deploy any public repository, or a private one
+with a deploy key you add yourself.
 
-On GitHub, create an OAuth app (Settings, Developer settings, OAuth Apps, New):
+One GitHub OAuth app serves the whole control plane. Every team connects its
+own GitHub account through it.
 
-- **Homepage URL:** your control plane's address.
-- **Authorization callback URL:** `https://<your control plane>/github/callback`
+**1. Create the OAuth app.** On GitHub, go to Settings → Developer settings →
+OAuth Apps → New OAuth App. To have an organisation own it instead of your
+account, start from the organisation's Settings → Developer settings → OAuth
+Apps. It is an *OAuth app*, not a *GitHub App*. Fill in:
 
-Put its client id and a new client secret in the control plane's `.env`, then
-reload PHP:
+| Field | Value |
+|---|---|
+| Application name | Anything, such as `Unharbored (cp.example.com)`. People see it when they connect. |
+| Homepage URL | `https://cp.example.com` |
+| Authorization callback URL | `https://cp.example.com/github/callback`, exactly: the console's name with `https://` and no trailing slash. |
+| Enable Device Flow | Leave off. |
+
+Press **Register application**, copy the **Client ID**, then press
+**Generate a new client secret** and copy it. GitHub shows the secret once.
+
+**2. Give them to the control plane.**
+
+On a bare server, add both lines to `/srv/cloud-manager/control-plane/.env`:
 
 ```
-GITHUB_CLIENT_ID=...
+GITHUB_CLIENT_ID=Ov23li...
 GITHUB_CLIENT_SECRET=...
 ```
 
-Each team then presses **Connect GitHub** under Account, GitHub. GitHub asks
-for access to the repositories, including private ones; that token stays on the
-control plane. For each application, Unharbored adds a read-only deploy key and
-a push webhook to its repository, which needs admin access there. Servers only
-ever hold the deploy key.
+The configuration is cached, so rebuild the cache and reload PHP:
+
+```bash
+ssh $CM_MGMT 'cd /srv/cloud-manager/control-plane && sudo -u www-data php artisan config:cache && systemctl reload php8.4-fpm && sudo -u www-data php artisan queue:restart'
+```
+
+In Docker, put the same two lines in the `.env` next to
+`docker-compose.yml` and run `docker compose up -d`. The containers restart
+with them.
+
+**3. Connect each team.** In the console, a team owner or manager goes to Account →
+GitHub → **Connect GitHub**. GitHub asks to allow the `repo` scope: read and
+write access to the account's repositories, private ones included. There is no
+narrower scope that can add deploy keys and webhooks. The token stays on the
+control plane, encrypted. Servers only ever hold a read-only deploy key.
+
+- **Organisation repositories** show up once the organisation allows the app.
+  On GitHub's authorisation screen, press **Grant** (or **Request**) next to
+  the organisation. If it restricts third-party access, an owner approves the
+  request under the organisation's Settings → Third-party access.
+- **Admin access is needed** on a repository for Unharbored to add the deploy
+  key and the webhook to it.
+- **GitHub must be able to reach the console.** Push-to-deploy webhooks go to
+  `https://cp.example.com/api/git/hook/...`, so the console must be reachable
+  from the internet.
+
+**If something goes wrong:**
+
+- **"The redirect_uri is not associated with this application".** The
+  callback URL on GitHub does not match the console's address. Fix it on
+  GitHub; nothing changes on the control plane.
+- **"GitHub no longer accepts this team's connection".** The team's token was
+  revoked. Someone revoked the app under their GitHub Settings → Applications,
+  or pressed **Revoke all user tokens** on the OAuth app. Disconnect under
+  Account → GitHub, then connect again. Generating a new client secret
+  revokes nothing: connections made with the old one keep working.
+- **A repository is missing from the list.** It belongs to an organisation
+  that has not allowed the app (see above). Or use its address under "use an
+  address from any Git host".
 
 ## 6. Your first server and application
 
@@ -217,8 +266,9 @@ docker compose exec web php artisan user:create you@example.com --name="Your Nam
 ```
 
 Put the two names in a `.env` file next to `docker-compose.yml` to keep them
-for later commands. Steps 4 and 5 are the same, with
+for later commands. Step 4 is the same, with
 `docker compose exec web php artisan …` in place of `scripts/mgmt/artisan.sh …`.
+For step 5, the GitHub keys also go in that `.env`, as step 5 shows.
 
 One image runs every part (console, queue worker, Reverb, cron jobs and the
 gateway) as separate services. Caddy replaces nginx and certbot: it gets the
@@ -527,7 +577,7 @@ sudo supervisorctl update                 # after editing /etc/supervisor/conf.d
 sudo systemctl restart cloud-manager-agent
 ```
 
-On the management server itself the pieces are `cm-queue.service`,
+On the management server itself the pieces are `cm-queue.target` (three workers),
 `cm-gateway.service` and nginx; see [management-server.md](management-server.md).
 Restarting the agent is the way to make a server reconnect once the control
 plane is back.
@@ -551,6 +601,17 @@ up with.
 Found on the way and fixed: a Droplet a few minutes old is still running
 its own package updates, and setup stopped on apt's lock. It now waits.
 
+**Docker**, 2026-12-02, on a Mac with `CP_HOST=localhost` (Caddy's own
+certificate, not Let's Encrypt): the image built and every service came up,
+three queue workers included. The console's login page answered. The agent
+name's `/up` answered, and port 9443 served a certificate from the
+organisation CA. Reverb's websocket upgraded through Caddy. `GITHUB_CLIENT_ID`
+and `GITHUB_CLIENT_SECRET` from the compose environment reached the app, and
+the GitHub authorise address carried the callback this page gives. Not
+tested in Docker: a real Let's Encrypt certificate, a real agent enrolling,
+signing in through a browser, and a whole GitHub connection. The MySQL
+profile was tested on 2026-11-23 (the full test suite on MySQL 8.4).
+
 ## Limits worth knowing
 
 - **Teams.** `org-1` is the first team. More can be created in the console,
@@ -566,7 +627,9 @@ its own package updates, and setup stopped on apt's lock. It now waits.
   dumps are the backup. A server from anywhere else can be added with its install
   command (Servers → Add your own server → Get install command). An
   application and everything it runs on stays on one provider.
-- **Laravel first.** Other frameworks are on the roadmap, not built.
+- **Laravel first.** Laravel gets the most: queues, the scheduler, migrations
+  and its variables set for you. Node, Go, Rust (Laravel for Rust included) and
+  static sites build and run too, but get only the variables you give them.
 - **One management server.** If it is down, sites keep serving, but nothing
   can be deployed or changed until it is back:
   [management-server.md](management-server.md) has the rebuild.

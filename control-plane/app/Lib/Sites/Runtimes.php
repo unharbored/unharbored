@@ -10,7 +10,7 @@ use InvalidArgumentException;
 use stdClass;
 
 /**
- * What an application is, other than Laravel: a static site, Node, or Go.
+ * What an application is, other than Laravel: a static site, Node, Go or Rust.
  *
  * A runtime is a preset of five things: the toolchain it needs, the commands
  * that build a release, the command that starts it, where it listens, and how
@@ -36,7 +36,7 @@ final class Runtimes
      * tool: mise tool; version: its default; install, build, release: commands, run in the release
      * directory (release once, on the primary, while the old release still serves);
      * start: the command a supervisor runs, told its port in PORT; output: for a static site, the
-     * directory nginx serves; health: a path that answers 2xx or 3xx once it is up.
+     * directory nginx serves; health: a path that answers 2xx or 3xx once it is up, or off.
      */
     public const PRESETS = [
         'static' => ['label' => 'Static site', 'tool' => null, 'version' => null, 'install' => '', 'build' => '', 'release' => '', 'start' => null, 'output' => '.', 'spa' => false, 'health' => null],
@@ -45,6 +45,10 @@ final class Runtimes
             'release' => '', 'start' => 'npm start', 'output' => null, 'spa' => false, 'health' => '/'],
         'go' => ['label' => 'Go', 'tool' => 'go', 'version' => 'latest',
             'install' => '', 'build' => 'go build -o bin/app .', 'release' => '', 'start' => './bin/app', 'output' => null, 'spa' => false, 'health' => '/'],
+        // The binary is named after the crate, so the start command is a guess until AppDetector reads Cargo.toml. Each release
+        // builds in its own target/ from scratch; only the downloaded crates are kept, in the deploy user's ~/.cargo.
+        'rust' => ['label' => 'Rust', 'tool' => 'rust', 'version' => 'latest',
+            'install' => '', 'build' => 'cargo build --release', 'release' => '', 'start' => './target/release/app', 'output' => null, 'spa' => false, 'health' => '/'],
     ];
 
     /** The fields a person may change, and what each must look like. */
@@ -157,7 +161,7 @@ final class Runtimes
     public static function validate(string $runtime, array $in): array
     {
         if (! isset(self::PRESETS[$runtime])) {
-            throw new InvalidArgumentException('Pick Laravel, Node, Go or a static site.');
+            throw new InvalidArgumentException('Pick Laravel, Node, Go, Rust or a static site.');
         }
         $out = [];
         foreach (array_intersect_key($in, array_flip(self::FIELDS)) as $key => $value) {
@@ -182,7 +186,7 @@ final class Runtimes
             $out[$key] = match ($key) {
                 'version' => preg_match('/^(latest|\d+(\.\d+){0,2})$/', $value) === 1 ? $value : throw new InvalidArgumentException('A version is a number such as 22 or 1.24, or latest.'),
                 'output' => preg_match('#^(\.|[A-Za-z0-9_][A-Za-z0-9._/-]{0,99})$#', $value) === 1 && ! str_contains($value, '..') ? $value : throw new InvalidArgumentException('The output folder is a path inside the repository, such as dist or public.'),
-                'health' => $value === '' || preg_match('#^/[A-Za-z0-9._~/%?=&-]{0,200}$#', $value) === 1 ? $value : throw new InvalidArgumentException('The health check is a path that starts with /, such as /health.'),
+                'health' => $value === '' || $value === 'off' || preg_match('#^/[A-Za-z0-9._~/%?=&-]{0,200}$#', $value) === 1 ? $value : throw new InvalidArgumentException('The health check is a path that starts with /, such as /health, or off.'),
                 default => mb_strlen($value) <= ($key === 'build' ? 5000 : 1000) && ! str_contains($value, "\0") ? $value : throw new InvalidArgumentException("The {$key} command is too long."),
             };
         }
@@ -193,27 +197,50 @@ final class Runtimes
         return $out;
     }
 
-    /** The mise tool and version, as mise names them: node@22. Null for a static site with nothing to build. */
-    private static function tool(array $c): ?string
+    /**
+     * The mise tools and versions, as mise names them: rust@latest, and node@22 beside it when the commands use npm and the like,
+     * as a Rust or Go application that builds its own front end does. None for a static site with nothing to build.
+     *
+     * @return list<string>
+     */
+    private static function tools(array $c): array
     {
-        return $c['tool'] === null ? null : "{$c['tool']}@{$c['version']}";
+        if ($c['tool'] === null) {
+            return [];
+        }
+        $tools = ["{$c['tool']}@{$c['version']}"];
+        if ($c['tool'] !== 'node' && preg_match(self::NODE_COMMANDS, $c['install'].' '.$c['build'].' '.$c['release']) === 1) {
+            $tools[] = 'node@22';
+        }
+
+        return $tools;
+    }
+
+    /** Commands that need Node on the path. */
+    private const NODE_COMMANDS = '/\b(npm|npx|node|yarn|pnpm|corepack)\b/';
+
+    /** "mise exec 'rust@latest' 'node@22' --", the prefix that puts the tools on a command's path. */
+    private static function miseExec(array $tools): string
+    {
+        return escapeshellarg(self::MISE).' exec '.implode(' ', array_map('escapeshellarg', $tools)).' --';
     }
 
     /** A command run in the release directory with the toolchain on its path and the application's variables set. */
     private static function inRelease(stdClass $site, array $c, string $dir, string $command, bool $withEnv): string
     {
         $env = $withEnv ? 'set -a; . '.escapeshellarg(Sites::root($site).'/shared/.env').'; set +a; ' : '';
-        $wrapped = self::tool($c) === null ? $command : escapeshellarg(self::MISE).' exec '.escapeshellarg((string) self::tool($c)).' -- sh -c '.escapeshellarg($command);
+        $wrapped = self::tools($c) === [] ? $command : self::miseExec(self::tools($c)).' sh -c '.escapeshellarg($command);
 
         return 'cd '.escapeshellarg($dir).' && '.$env.$wrapped;
     }
 
     /**
-     * mise, and the toolchain it installs, for the deploy user.
+     * mise, and the toolchains it installs, for the deploy user.
      *
+     * @param  list<string>  $tools
      * @return list<array<string, mixed>>
      */
-    private static function toolchainSteps(string $tool): array
+    private static function toolchainSteps(array $tools): array
     {
         $user = ServerStack::DEPLOY_USER;
         $as = static fn (string $script): array => ['-u', $user, '--', 'env', "HOME=/home/{$user}", 'sh', '-c', $script];
@@ -221,8 +248,8 @@ final class Runtimes
         return [
             ['id' => 'mise', 'type' => 'command', 'name' => 'runuser', 'args' => $as('curl -fsSL https://mise.run | sh'),
                 'unless' => ['test', '-x', self::MISE], 'description' => 'mise, which installs language toolchains, is on the server'],
-            ['id' => 'toolchain', 'type' => 'command', 'name' => 'runuser', 'args' => $as(escapeshellarg(self::MISE).' install --yes '.escapeshellarg($tool)),
-                'description' => "{$tool} is installed"],
+            ['id' => 'toolchain', 'type' => 'command', 'name' => 'runuser', 'args' => $as(escapeshellarg(self::MISE).' install --yes '.implode(' ', array_map('escapeshellarg', $tools))),
+                'description' => implode(' and ', $tools).' '.(count($tools) > 1 ? 'are' : 'is').' installed'],
         ];
     }
 
@@ -247,7 +274,7 @@ final class Runtimes
     public static function buildScriptSteps(stdClass $site, string $path, string $script, string $nodeVersion, string $phpBinary, ?string $composerHome): array
     {
         $user = ServerStack::DEPLOY_USER;
-        $usesNode = $nodeVersion !== '' || preg_match('/\b(npm|npx|node|yarn|pnpm|corepack)\b/', $script) === 1;
+        $usesNode = $nodeVersion !== '' || preg_match(self::NODE_COMMANDS, $script) === 1;
         $config = ['tool' => $usesNode ? 'node' : null, 'version' => $nodeVersion !== '' ? $nodeVersion : '22'];
         // COMPOSER is a shell variable the script uses and is not exported: Composer reads an environment variable of that name as
         // the file to use instead of composer.json, and given "php composer" it fails looking for a file called that.
@@ -256,7 +283,7 @@ final class Runtimes
         $first = trim((string) strtok(trim($script), "\n"));
 
         return [
-            ...($usesNode ? self::toolchainSteps(self::tool($config)) : []),
+            ...($usesNode ? self::toolchainSteps(self::tools($config + ['install' => '', 'build' => '', 'release' => ''])) : []),
             ['id' => 'build-script', 'type' => 'command', 'name' => 'runuser',
                 'args' => ['-u', $user, '--', 'env', "HOME=/home/{$user}", 'sh', '-c', self::inRelease($site, $config, $path, $exports."\nset -e\n".$script, false)],
                 'description' => 'build commands: '.self::short($first).(substr_count(trim($script), "\n") > 0 ? ' …' : '')],
@@ -275,8 +302,8 @@ final class Runtimes
         $as = static fn (string $script): array => ['-u', $user, '--', 'env', "HOME=/home/{$user}", 'sh', '-c', $script];
         $steps = [];
 
-        if (($tool = self::tool($c)) !== null) {
-            array_push($steps, ...self::toolchainSteps($tool));
+        if (self::tools($c) !== []) {
+            array_push($steps, ...self::toolchainSteps(self::tools($c)));
         }
 
         foreach (['install' => 'install dependencies', 'build' => 'build'] as $key => $label) {
@@ -307,9 +334,17 @@ final class Runtimes
         }
         $c = self::config($site);
         $start = 'set -a; . '.escapeshellarg(Sites::root($site).'/shared/.env').'; set +a; exec '
-            .(self::tool($c) === null ? '' : escapeshellarg(self::MISE).' exec '.escapeshellarg((string) self::tool($c)).' -- ').$c['start'];
+            .(self::tools($c) === [] ? '' : self::miseExec(self::tools($c)).' ').$c['start'];
 
         return [['name' => "cm-{$site->name}-app", 'command' => 'sh -c '.escapeshellarg($start), 'processes' => 1, 'stopwait' => 30, 'restart' => true, 'port' => (int) $c['port']]];
+    }
+
+    /** Shell that prints the end of the application's own log, for a deploy that fails because the application would not start or answer. */
+    public static function logTail(stdClass $site): string
+    {
+        $log = escapeshellarg(Sites::supervisorLogDir($site).'/app.log');
+
+        return "echo '--- last lines of the application log ---'; tail -n 40 {$log} 2>/dev/null";
     }
 
     /**
@@ -320,13 +355,14 @@ final class Runtimes
     public static function healthSteps(stdClass $site): array
     {
         $c = self::config($site);
-        if (! self::serves($site) || ($c['health'] ?? '') === '') {
+        // off: a process that answers no plain HTTP request, such as a WebSocket-only game server, is not waited for.
+        if (! self::serves($site) || in_array($c['health'] ?? '', ['', 'off'], true)) {
             return [];
         }
         $url = 'http://127.0.0.1:'.(int) $c['port'].$c['health'];
 
         return [['id' => 'health', 'type' => 'command', 'name' => 'sh',
-            'args' => ['-c', 'for i in $(seq 1 30); do curl -s -o /dev/null --max-time 3 -w "%{http_code}" '.escapeshellarg($url).' | grep -qE "^[23]" && exit 0; sleep 2; done; echo "no answer from '.$url.' in 60 seconds"; exit 1'],
+            'args' => ['-c', 'for i in $(seq 1 30); do curl -s -o /dev/null --max-time 3 -w "%{http_code}" '.escapeshellarg($url).' | grep -qE "^[23]" && exit 0; sleep 2; done; echo "no answer from '.$url.' in 60 seconds"; '.self::logTail($site).'; exit 1'],
             'description' => "answers on port {$c['port']}"]];
     }
 

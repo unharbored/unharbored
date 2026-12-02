@@ -86,7 +86,7 @@ function save() {
         <template v-if="preset.start">
           <div class="flex flex-wrap items-end gap-3">
             <Field label="Start" v-slot="{ id }"><input :id="id" v-model="rt.start" autocomplete="off" spellcheck="false"></Field>
-            <Field label="Health check path" v-slot="{ id }"><input :id="id" v-model="rt.health" autocomplete="off" spellcheck="false"></Field>
+            <Field label="Health check path" hint="off for a process that answers no plain web request, such as a WebSocket-only server." v-slot="{ id }"><input :id="id" v-model="rt.health" autocomplete="off" spellcheck="false"></Field>
           </div>
           <div class="flex flex-wrap items-end gap-3">
             <Field label="Before the switch, once (such as a migration)" v-slot="{ id }"><input :id="id" v-model="rt.release" placeholder="nothing" autocomplete="off" spellcheck="false"></Field>

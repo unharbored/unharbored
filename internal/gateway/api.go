@@ -78,6 +78,10 @@ type commandRequest struct {
 	// WaitSeconds bounds how long the gateway holds this HTTP request open
 	// waiting for the result.
 	WaitSeconds int `json:"wait_seconds,omitempty"`
+	// LogTo names where the control plane wants the command's output, such
+	// as "operation:83". The gateway does not read it; it is handed back on
+	// each progress event, so output lands with the right operation.
+	LogTo string `json:"log_to,omitempty"`
 }
 
 // commandResponse mirrors protocol.Result, plus whether the outcome is known.
@@ -146,7 +150,7 @@ func (a *API) sendCommand(w http.ResponseWriter, r *http.Request) {
 		wait = defaultWaitSeconds
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(wait)*time.Second)
+	ctx, cancel := context.WithTimeout(WithLogTo(r.Context(), req.LogTo), time.Duration(wait)*time.Second)
 	defer cancel()
 
 	result, err := a.server.Send(ctx, organizationID, nodeID, protocol.Command{

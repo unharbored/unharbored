@@ -24,6 +24,9 @@ x-app: &app
     EXTRA_AGENT_NAMES: ${EXTRA_AGENT_NAMES:-}
     DB_CONNECTION: ${DB_CONNECTION:-sqlite}
     MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}
+    # GitHub sign-in (optional): the OAuth app's id and secret. See docs/self-hosting.md, step 5.
+    GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+    GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
   volumes:
     - data:/var/lib/cloud-manager
     - storage:/srv/cloud-manager/control-plane/storage
@@ -85,7 +88,10 @@ services:
 
   queue:
     <<: *app
-    command: ["php", "artisan", "queue:work", "--timeout=1300", "--tries=1", "--sleep=2"]
+    # Three workers, so one long build (a Rust release can take most of an hour) does not hold up every other operation.
+    command: ["php", "artisan", "queue:work", "--timeout=4300", "--tries=1", "--sleep=2"]
+    deploy:
+      replicas: 3
     depends_on:
       init: { condition: service_completed_successfully }
 

@@ -319,7 +319,7 @@ func TestCommandRoundTripWithProgress(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	res, err := s.Send(ctx, "org-1", "web-1", protocol.Command{Kind: protocol.CommandExec})
+	res, err := s.Send(WithLogTo(ctx, "operation:83"), "org-1", "web-1", protocol.Command{Kind: protocol.CommandExec})
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -327,6 +327,13 @@ func TestCommandRoundTripWithProgress(t *testing.T) {
 	if res.Status != protocol.StatusSucceeded {
 		t.Errorf("Status = %s, want succeeded", res.Status)
 	}
+
+	// Each line carries where the control plane wants it, so it lands with that operation.
+	events.mu.Lock()
+	if len(events.progress) == 0 || events.progress[0].LogTo != "operation:83" {
+		t.Errorf("progress log_to = %+v, want operation:83", events.progress)
+	}
+	events.mu.Unlock()
 
 	// Progress must reach the control plane as it arrives, so a deploy log
 	// appears while the deploy is running rather than after it.

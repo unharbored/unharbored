@@ -147,7 +147,7 @@ set_env CONTROL_PLANE_SERVER_CA_ORG "$ORG"
 set_env CONTROL_PLANE_SESSION_ADDRESS "$AGENT_HOST:9443"
 set_env DB_CONNECTION sqlite
 set_env DB_DATABASE "$DB"
-set_env DB_QUEUE_RETRY_AFTER 1500
+set_env DB_QUEUE_RETRY_AFTER 4500
 set_env SESSION_LIFETIME 720
 [ -n "${AGENT_VERSION:-}" ] && set_env AGENT_VERSION "$AGENT_VERSION"
 
@@ -232,18 +232,18 @@ nginx -t -q
 
 say "Services"
 render cm-gateway.service > /etc/systemd/system/cm-gateway.service
-render cm-queue.service > /etc/systemd/system/cm-queue.service
+install -m 0644 "$FILES/cm-queue@.service" "$FILES/cm-queue.target" /etc/systemd/system/
 install -m 0644 "$FILES/cm-reverb.service" /etc/systemd/system/cm-reverb.service
 install -m 0644 "$FILES/cron" /etc/cron.d/cloud-manager
 systemctl daemon-reload
 FPM=$(systemctl list-unit-files 'php*-fpm.service' --no-legend | awk '{print $1}')
 systemctl enable --now $FPM nginx cron >/dev/null 2>&1
 systemctl reload nginx
-systemctl enable cm-gateway cm-queue cm-reverb >/dev/null 2>&1
-systemctl restart cm-gateway cm-queue cm-reverb
+systemctl enable cm-gateway cm-queue.target cm-reverb >/dev/null 2>&1
+systemctl restart cm-gateway cm-queue.target cm-reverb
 
 say "Done"
-echo "services: $(systemctl is-active $FPM nginx cm-gateway cm-queue cm-reverb cron | tr '\n' ' ')"
+echo "services: $(systemctl is-active $FPM nginx cm-gateway cm-queue.target cm-reverb cron | tr '\n' ' ')"
 echo "console:  https://$CP_HOST"
 echo "agents:   https://$AGENT_HOST (and $AGENT_HOST:9443 for sessions)"
 [ -s /usr/local/bin/gateway ] || echo "WARNING: /usr/local/bin/gateway is missing; provision.sh uploads it"

@@ -20,6 +20,6 @@ ssh "$host" "set -e; cd /srv/cloud-manager/control-plane
   chown www-data:www-data storage/agent/cloud-manager-agent-linux-*
   sed -i 's|^AGENT_VERSION=.*|AGENT_VERSION=$version|' .env
   runuser -u www-data -- env HOME=/tmp php artisan config:cache --quiet
-  # The queue worker read the old version when it started, and upgrades run there.
-  systemctl restart cm-queue
+  # The queue workers read the old version when they started, and upgrades run there. Each finishes what it is on first.
+  runuser -u www-data -- env HOME=/tmp php artisan queue:restart --quiet
   echo \"serving agent $version\""

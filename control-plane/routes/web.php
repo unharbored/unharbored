@@ -127,6 +127,7 @@ Route::middleware(['auth', 'member', 'site-active'])->group(function () {
     Route::get('/operation', [\App\Http\Controllers\OperationController::class, 'show'])->name('operation');
     Route::get('/operation/log', [\App\Http\Controllers\OperationController::class, 'log'])->name('operation.log');
     Route::post('/operation/retry', [\App\Http\Controllers\OperationController::class, 'retry'])->name('operation.retry');
+    Route::post('/operation/cancel', [\App\Http\Controllers\OperationController::class, 'cancel'])->name('operation.cancel');
     require __DIR__.'/site-settings.php';
     Route::get('/site/deployments', [\App\Http\Controllers\SiteDeploymentsController::class, 'show'])->name('site.deployments');
     Route::get('/site/logs', [\App\Http\Controllers\LogsController::class, 'index'])->name('site.logs');
@@ -140,6 +141,7 @@ Route::middleware(['auth', 'member', 'site-active'])->group(function () {
     // Servers (Inertia). The node id has a dot in it, so it is a path parameter, not a segment.
     Route::get('/servers', [\App\Http\Controllers\ServersController::class, 'index'])->name('servers');
     Route::get('/servers/pool/{site}', [\App\Http\Controllers\ServersController::class, 'pool'])->whereNumber('site')->name('servers.pool');
+    Route::get('/servers/name-check', [\App\Http\Controllers\ServersController::class, 'nameCheck'])->name('servers.name-check');
     Route::get('/servers/{node}', [\App\Http\Controllers\ServersController::class, 'show'])->name('servers.show');
     Route::post('/servers', [\App\Http\Controllers\ServersController::class, 'provision'])->name('servers.provision');
     Route::post('/servers/own', [\App\Http\Controllers\ServersController::class, 'own'])->name('servers.own');

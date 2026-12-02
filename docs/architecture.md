@@ -138,7 +138,7 @@ enrollment and certificate handling in agreement.
 
 A deploy, rollback, install or upgrade is an **operation**: a row in
 `operations` with named stages, a trigger, an actor, and a log. The console
-and webhooks call `OperationRunner::queue*()`, and the `cm-queue` worker runs
+and webhooks call `OperationRunner::queue*()`, and a `cm-queue@` worker runs
 it. Artisan commands call the same `run()` inline, so the CLI and the console
 leave identical history.
 
@@ -203,7 +203,7 @@ These are defined in `scripts/mgmt/files/cron`:
 ## Deployment of the platform itself
 
 One Droplet runs the control plane (nginx + PHP-FPM, SQLite), the gateway
-(`cm-gateway.service`) and the queue worker (`cm-queue.service`). Everything
+(`cm-gateway.service`) and three queue workers (`cm-queue.target`). Everything
 on it is written by `scripts/mgmt/setup.sh`. See
 [management-server.md](management-server.md) for deploying, backups and
 rebuilding.

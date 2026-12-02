@@ -112,7 +112,7 @@ const heading = computed(() => (props.kind === 'image' ? 'From a Docker image' :
     <template #crumbs><span class="m-0 font-mono text-[10px] tracking-[0.2em] text-accent uppercase"><a href="/sites">sites</a> <span class="text-line-control" aria-hidden="true">/</span> {{ kind === 'image' ? 'from a Docker image' : 'from a Dockerfile' }}</span></template>
     <template #actions>
       <div class="flex flex-wrap gap-2">
-        <Btn href="/apps/new">Or a Laravel, Node or Go application</Btn>
+        <Btn href="/apps/new">Or a Laravel, Node, Go or Rust application</Btn>
         <Btn href="/sites">Cancel</Btn>
       </div>
     </template>

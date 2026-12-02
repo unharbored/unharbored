@@ -12,6 +12,7 @@ import Panel from '../Components/ui/Panel.vue';
 import { confirm } from '../composables/useConsole';
 import { usePolling } from '../composables/usePolling';
 import { getJson } from '../composables/useJson';
+import { randomName } from '../composables/randomName.js';
 
 defineOptions({ layout: Console });
 
@@ -168,7 +169,12 @@ async function destroy(c) {
       <Field v-if="Object.keys(choices).length > 1" label="Provider" v-slot="{ id }">
         <select :id="id" v-model="form.provider"><option v-for="(c, k) in choices" :key="k" :value="k">{{ c.label }}</option></select>
       </Field>
-      <Field label="Name" v-slot="{ id }"><input :id="id" v-model="form.name" placeholder="main" autocomplete="off"></Field>
+      <Field label="Name" v-slot="{ id }">
+        <div class="flex gap-2">
+          <input :id="id" v-model="form.name" class="min-w-0 flex-1" placeholder="main" autocomplete="off">
+          <Btn title="Fill in a random name" @click="form.name = randomName()">Random</Btn>
+        </div>
+      </Field>
       <Field label="Engine" v-slot="{ id }">
         <select :id="id" v-model="form.engine"><option v-for="(label, k) in choice.engines" :key="k" :value="k">{{ label }}</option></select>
       </Field>

@@ -36,6 +36,23 @@ type ProgressEvent struct {
 	Seq            int       `json:"seq"`
 	Text           string    `json:"text"`
 	At             time.Time `json:"at"`
+	// LogTo is the command request's log_to, unchanged.
+	LogTo string `json:"log_to,omitempty"`
+}
+
+type logToKey struct{}
+
+// WithLogTo carries a command request's log_to to the progress events of the command it sends.
+func WithLogTo(ctx context.Context, logTo string) context.Context {
+	if logTo == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, logToKey{}, logTo)
+}
+
+func logToFrom(ctx context.Context) string {
+	s, _ := ctx.Value(logToKey{}).(string)
+	return s
 }
 
 // MetricsEvent carries a host metrics sample.

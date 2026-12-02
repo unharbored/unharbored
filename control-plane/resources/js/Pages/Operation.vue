@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import Console from '../Layouts/Console.vue';
 import { usePost } from '../composables/usePost';
+import { confirm } from '../composables/useConsole';
 import { getJson } from '../composables/useJson.js';
 import Field from '../Components/ui/Field.vue';
 import PageHead from '../Components/ui/PageHead.vue';
@@ -58,6 +59,11 @@ async function copyLog() {
 }
 const send = usePost();
 const retry = () => send('/operation/retry', { operation: v.value.id });
+async function cancelOperation() {
+    if (await confirm({ title: 'Cancel this operation?', message: 'Its server stops what it is running now, and the operation fails at that step. A deploy leaves the live release as it was.', ok: 'Cancel it', tone: 'danger' })) {
+        send('/operation/cancel', { operation: v.value.id });
+    }
+}
 
 // A server that could not be made: change where and how big, then try again. The sizes follow the region.
 const pick = ref(null);
@@ -93,6 +99,7 @@ const retryWithServer = () => send('/operation/retry', { operation: v.value.id, 
         </span>
       </div>
       <span v-if="v.running" class="max-w-[300px] text-[13px] text-faint">You can leave this page. The work runs on the control plane and its log is kept.</span>
+      <Btn v-if="v.running" @click="cancelOperation">Cancel</Btn>
       <Btn v-if="v.retryable && !v.retryServer" primary @click="retry">Retry from the failed step</Btn>
     </div>
 

@@ -92,16 +92,20 @@ type Agent struct {
 
 	// terms are the consoles open on this node.
 	terms *terminals
+
+	// running are the commands in progress, so cancel_running can stop them.
+	running *runningCommands
 }
 
 // New builds an Agent.
 func New(cfg Config) *Agent {
 	cfg.applyDefaults()
 	return &Agent{
-		cfg:   cfg,
-		log:   cfg.Logger,
-		idem:  newIdempotencyCache(),
-		terms: newTerminals(),
+		cfg:     cfg,
+		log:     cfg.Logger,
+		idem:    newIdempotencyCache(),
+		terms:   newTerminals(),
+		running: newRunningCommands(),
 	}
 }
 

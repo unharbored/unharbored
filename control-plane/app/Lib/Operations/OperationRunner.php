@@ -1086,6 +1086,56 @@ final class OperationRunner
      *
      * @param  (Closure(string): void)|null  $echo  Each log line as it is written, for the CLI.
      */
+    /**
+     * Stops an operation someone has given up on. One still queued is failed, so it never starts. One running has its
+     * servers told to stop what they are running (an operation on a server runs alone, so that is this one's work):
+     * the command fails, the operation fails as it would at any failed step, and a deploy leaves the live release as it
+     * was. An agent from before cancel existed cannot be told, and the work runs on to its time limit.
+     *
+     * @return string what happened, for the person who asked
+     */
+    public function cancel(int $id, string $actor): string
+    {
+        $operation = $this->operations->find($id) ?? throw new \InvalidArgumentException('There is no such operation.');
+        if ($operation->status === 'queued') {
+            $this->operations->fail($id, "Cancelled by {$actor} before it started.");
+
+            return 'Cancelled before it started.';
+        }
+        if ($operation->status !== 'running') {
+            throw new \InvalidArgumentException('Only a running operation can be cancelled.');
+        }
+        $nodes = array_values(array_unique(array_filter([$operation->node_id,
+            ...($operation->site_id !== null ? DB::table('site_nodes')->where('site_id', $operation->site_id)->pluck('node_id')->all() : [])])));
+        if ($nodes === []) {
+            throw new \InvalidArgumentException('This operation is not running anything on a server, so there is nothing to stop. It ends on its own.');
+        }
+
+        $this->operations->log($id, 'cancel', "requested by {$actor}");
+        $stopped = 0;
+        $old = [];
+        foreach ($nodes as $node) {
+            $name = strstr($node, '.', true) ?: $node;
+            try {
+                $result = $this->gateway->run($operation->organization_id, $node, 'cancel_running', waitSeconds: 20, reason: "Cancel operation {$id}");
+            } catch (Throwable $e) {
+                $result = ['status' => 'failed', 'error' => $e->getMessage()];
+            }
+            if (($result['status'] ?? null) === 'succeeded') {
+                $stopped += (int) ($result['detail']['stopped'] ?? 0);
+            } else {
+                $old[] = $name;
+                $this->operations->log($id, 'cancel', "{$name} could not be told to stop: ".($result['error'] ?? 'no answer'));
+            }
+        }
+
+        if ($old !== []) {
+            return 'Not stopped on '.implode(', ', $old).': its agent is offline or too old to stop a command (upgrade it on the Servers page). The work runs on to its time limit.';
+        }
+
+        return $stopped > 0 ? 'Stopped. The operation fails at the step that was running.' : 'Nothing was running on the server; the operation ends at its next step.';
+    }
+
     public function run(int $id, ?Closure $echo = null): string
     {
         $operation = $this->operations->find($id) ?? throw new RuntimeException("No operation {$id}.");
@@ -1374,9 +1424,9 @@ final class OperationRunner
         try {
             // A version chosen on the Files tab goes live in place of the newest one.
             $chosen = isset($meta['version']) ? app(StaticVersions::class)->find($site, (int) $meta['version']) : null;
-            $result = $this->deployer->actingAs($this->actorOf($operation))->withVersion($chosen)->deploy($site, $stage, $meta['now'] ?? null, $log);
+            $result = $this->deployer->actingAs($this->actorOf($operation))->withVersion($chosen)->forOperation((int) $operation->id)->deploy($site, $stage, $meta['now'] ?? null, $log);
         } finally {
-            $this->deployer->actingAs(null)->withVersion(null);
+            $this->deployer->actingAs(null)->withVersion(null)->forOperation(null);
         }
 
         return ['release_id' => $result['release'], 'commit' => $result['commit']];
@@ -2269,8 +2319,30 @@ final class OperationRunner
         }
         app(AdminAccess::class)->applied($operation->node_id);
         $this->recordPhpPatches($operation->organization_id, $operation->node_id);
+        $this->openWebPortsInImageFirewall($operation, $log);
 
         return [];
+    }
+
+    /**
+     * Some providers' images come with ufw on and SSH alone let in (Vultr's Ubuntu does), so nothing served on the server
+     * is reachable and certbot cannot get a certificate. With the panel's firewall off, the web ports are opened in it.
+     * Its other rules are kept: on a server someone connected by hand they may be theirs.
+     */
+    private function openWebPortsInImageFirewall(object $operation, Closure $log): void
+    {
+        if (Firewall::settings($operation->node_id)['enabled']) {
+            return;
+        }
+        $result = $this->gateway->run($operation->organization_id, $operation->node_id, 'exec', ['name' => 'sh', 'args' => ['-c',
+            'if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null && echo opened; fi']],
+            reason: 'Open the web ports in the image\'s firewall');
+        if (($result['status'] ?? null) !== 'succeeded') {
+            throw new RuntimeException('The server\'s own firewall (ufw) is on, and opening ports 80 and 443 in it failed: '.($result['error'] ?? 'no reason given'));
+        }
+        if (str_contains((string) ($result['detail']['output'] ?? ''), 'opened')) {
+            $log('firewall', 'the image\'s own firewall (ufw) was on: ports 80 and 443 opened in it');
+        }
     }
 
     /**

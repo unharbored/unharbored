@@ -20,7 +20,8 @@ final class RunOperation implements ShouldQueue
 {
     use Queueable;
 
-    public int $timeout = 1200;
+    /** Long enough for a Rust release build (Deployer::LONG_BUILD_TIMEOUT); the worker's --timeout and the queue's retry_after outlast it. */
+    public int $timeout = 4200;
 
     /**
      * Waiting for another operation on the same node releases the job, and
@@ -43,7 +44,7 @@ final class RunOperation implements ShouldQueue
         $operation = DB::table('operations')->where('id', $this->operationId)->first(['site_id', 'node_id']);
         $key = $operation?->node_id !== null ? "node-{$operation->node_id}" : "operation-{$this->operationId}";
 
-        return [(new WithoutOverlapping($key))->releaseAfter(10)->expireAfter(1500)];
+        return [(new WithoutOverlapping($key))->releaseAfter(10)->expireAfter(4500)];
     }
 
     public function handle(OperationRunner $runner): void

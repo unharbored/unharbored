@@ -55,10 +55,13 @@ else
   set_env DB_DATABASE "$DB"
   [ -f "$DB" ] || : > "$DB"
 fi
-set_env DB_QUEUE_RETRY_AFTER 1500
+set_env DB_QUEUE_RETRY_AFTER 4500
 set_env SESSION_LIFETIME 720
 set_env GATEWAY_URL http://gateway:9444
 [ -n "${AGENT_VERSION:-}" ] && set_env AGENT_VERSION "$AGENT_VERSION"
+# GitHub sign-in, from the .env next to docker-compose.yml. Unset leaves what the data volume's .env has.
+[ -n "${GITHUB_CLIENT_ID:-}" ] && set_env GITHUB_CLIENT_ID "$GITHUB_CLIENT_ID"
+[ -n "${GITHUB_CLIENT_SECRET:-}" ] && set_env GITHUB_CLIENT_SECRET "$GITHUB_CLIENT_SECRET"
 set_env BROADCAST_CONNECTION reverb
 set_env UNSCRIPTED_TRANSPORT reverb
 set_env REVERB_HOST reverb
