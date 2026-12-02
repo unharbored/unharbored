@@ -112,7 +112,7 @@ Route::prefix('/site/settings/{site}')->whereNumber('site')->name('site.settings
     Route::post('root', [SiteSourceController::class, 'root'])->name('root');
     Route::post('branches', [SiteSourceController::class, 'branches'])->name('branches');
     Route::post('branch', [SiteSourceController::class, 'branch'])->name('branch');
-    Route::post('github-app', [SiteSourceController::class, 'useGitHubApp'])->name('github-app');
+    Route::post('github', [SiteSourceController::class, 'setUpGitHub'])->name('github');
 
     // Previews
     Route::post('previews', [SitePreviewsController::class, 'create'])->name('previews.create');

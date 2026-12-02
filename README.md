@@ -68,7 +68,7 @@ control-plane/      Laravel control plane (PHP 8.4, Laravel 13)
   app/Lib/Operations/   long actions (deploy, install, upgrade) as staged, queued operations
   app/Lib/Sites/        sites and the deploy pipeline
   app/Lib/Servers/      server stack recipe, installs, agent upgrades, node removal
-  app/Lib/GitHub/       per-organisation GitHub App: webhooks and clone tokens
+  app/Lib/GitHub/       a team's GitHub connection: repository lists, deploy keys, webhooks
 internal/
   protocol/         wire format: envelopes, framing, message types
   pki/              organisation CA, node and server certificate issuance

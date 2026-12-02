@@ -59,7 +59,7 @@ const create = () => site.post('/sites');
         <Field label="Repository" class="!flex-[3_1_300px]" v-slot="{ id }"><input :id="id" v-model="site.repository" placeholder="git@github.com:you/shop.git, git@gitlab.com:team/app.git, or https://host/team/app.git (public)" autocomplete="off"></Field>
         <Field label="Branch" class="!flex-[0_1_140px]" v-slot="{ id }"><input :id="id" v-model="site.branch" autocomplete="off"></Field>
       </div>
-      <label v-if="form.appReady" class="inline-flex min-h-11 cursor-pointer items-center gap-2.5"><input v-model="site.app" type="checkbox"> Clone with the GitHub App and deploy on every push (otherwise: a deploy key you add to the repository)</label>
+      <label v-if="form.appReady" class="inline-flex min-h-11 cursor-pointer items-center gap-2.5"><input v-model="site.app" type="checkbox"> Add the deploy key and a push webhook on GitHub for me, and deploy on every push (otherwise: add the key to the repository yourself)</label>
       <FormError :message="site.errors.newServer" />
       <FormError :message="site.errors.newName" />
       <div class="flex flex-wrap gap-2"><Btn primary :disabled="site.processing" @click="create">Create site</Btn></div>

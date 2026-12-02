@@ -6,7 +6,7 @@ namespace Tests\Feature\Sites;
 
 use App\Lib\Audit\AuditLog;
 use App\Lib\Gateway\GatewayClient;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Sites\Deployer;
 use App\Lib\Sites\Sites;
 use App\Lib\Sites\WorkerScaling;
@@ -126,7 +126,7 @@ final class WorkerScalingTest extends TestCase
     {
         $site = $this->site(min: 1, max: 4);
         $deployer = new Deployer($this->sites(), $this->app->make(GatewayClient::class), new AuditLog(),
-            new GitHubApp($this->http, $this->app->make(Vault::class), new AuditLog()));
+            new GitHub($this->http, $this->app->make(Vault::class), new AuditLog()));
 
         $steps = collect($deployer->afterSwitchRecipe($site)['steps'])->keyBy('id');
         $this->assertStringContainsString('numprocs=4', base64_decode($steps['supervisor-conf']['content_b64']));

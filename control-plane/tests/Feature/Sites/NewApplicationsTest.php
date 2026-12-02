@@ -45,6 +45,14 @@ final class NewApplicationsTest extends TestCase
         }
     }
 
+    /** The access step waits for a deploy key on the host; these tests are about the steps after it. */
+    private function markDone(int $operation, string $step): void
+    {
+        $meta = json_decode((string) DB::table('operations')->find($operation)->meta, true);
+        $meta['done'][] = $step;
+        DB::table('operations')->where('id', $operation)->update(['meta' => json_encode($meta)]);
+    }
+
     private function apps(): NewApplications
     {
         return $this->app->make(NewApplications::class);
@@ -61,7 +69,7 @@ final class NewApplicationsTest extends TestCase
             'server' => ['mode' => 'new', 'region' => 'nyc3', 'size' => 's-1vcpu-2gb']]);
 
         $this->assertSame('shop', $plan['name']);
-        $this->assertSame(['server', 'address', 'deploy', 'https'], $plan['steps']);
+        $this->assertSame(['server', 'address', 'access', 'deploy', 'https'], $plan['steps']);
         $this->assertSame(['mode' => 'new', 'region' => 'nyc3', 'size' => 's-1vcpu-2gb', 'slug' => 'shop-1', 'node' => 'shop-1.org-1'], $plan['server']);
         $this->assertSame(['low' => 12, 'high' => 12], $plan['monthly']);
     }
@@ -72,7 +80,7 @@ final class NewApplicationsTest extends TestCase
             'server' => ['mode' => 'new', 'region' => 'nyc3', 'size' => 's-2vcpu-4gb'], 'pool' => ['min' => 1, 'max' => 4, 'cpu' => 70, 'size' => 's-2vcpu-4gb'],
             'database' => (string) $this->clusterId('main'), 'cache' => (string) $this->clusterId('cache'), 'storage' => 'disk']);
 
-        $this->assertSame(['server', 'address', 'database', 'cache', 'storage', 'deploy', 'https', 'balancer', 'balancer-address', 'balancer-https', 'redeploy', 'pool'], $plan['steps']);
+        $this->assertSame(['server', 'address', 'access', 'database', 'cache', 'storage', 'deploy', 'https', 'balancer', 'balancer-address', 'balancer-https', 'redeploy', 'pool'], $plan['steps']);
         $this->assertSame(0.7, $plan['pool']['cpu']);
         $this->assertSame(['low' => 24 + 5 + 12 + 24, 'high' => 24 + 5 + 12 + 96], $plan['monthly']);
     }
@@ -109,7 +117,7 @@ final class NewApplicationsTest extends TestCase
         $started = $this->apps()->start('org-1', $plan, 'me@example.com');
 
         $site = DB::table('sites')->find($started['site']);
-        $this->assertSame(['single', 'main', 'github_app', 'git@github.com:acme/shop.git'], [$site->compute, $site->pr_previews_base, $site->git_source, $site->repository]);
+        $this->assertSame(['single', 'main', 'deploy_key', 'git@github.com:acme/shop.git'], [$site->compute, $site->pr_previews_base, $site->git_source, $site->repository]);
         $env = $this->app->make(Sites::class)->env($site);
         $this->assertStringContainsString("STRIPE_SECRET=sk_live_x\n", $env);
         $this->assertStringNotContainsString('EMPTY=', $env);
@@ -206,6 +214,7 @@ final class NewApplicationsTest extends TestCase
     {
         $plan = $this->apps()->plan('org-1', ['name' => 'shop', 'repository' => 'acme/shop', 'server' => ['mode' => 'existing', 'node' => 'web-1.org-1']]);
         $id = $this->apps()->start('org-1', $plan, 'me')['operation'];
+        $this->markDone($id, 'access');
         $runner = $this->app->make(OperationRunner::class);
         $child = fn (string $step) => (int) (json_decode((string) DB::table('operations')->find($id)->meta, true)['children'][$step] ?? 0);
 
@@ -224,13 +233,14 @@ final class NewApplicationsTest extends TestCase
 
         $this->assertSame('failed', $runner->run($id));
         $this->assertSame('https failed (operation #'.$child('https').'): NXDOMAIN', DB::table('operations')->find($id)->error);
-        $this->assertSame(['address', 'deploy'], json_decode((string) DB::table('operations')->find($id)->meta, true)['done']);
+        $this->assertSame(['access', 'address', 'deploy'], json_decode((string) DB::table('operations')->find($id)->meta, true)['done']);
     }
 
     public function test_a_failed_application_is_retried_from_the_step_that_failed(): void
     {
         $plan = $this->apps()->plan('org-1', ['name' => 'shop', 'repository' => 'acme/shop', 'server' => ['mode' => 'existing', 'node' => 'web-1.org-1']]);
         $id = $this->apps()->start('org-1', $plan, 'me')['operation'];
+        $this->markDone($id, 'access');
         $runner = $this->app->make(OperationRunner::class);
         $meta = fn () => json_decode((string) DB::table('operations')->find($id)->meta, true);
 
@@ -244,7 +254,7 @@ final class NewApplicationsTest extends TestCase
         $this->assertArrayNotHasKey('deploy', $meta()['children']);
         $this->assertSame('waiting', $runner->run($id));
         $this->assertNotSame($deploy, $meta()['children']['deploy'], 'The failed step runs afresh.');
-        $this->assertSame(['address'], $meta()['done'], 'Steps before it are kept.');
+        $this->assertSame(['access', 'address'], $meta()['done'], 'Steps before it are kept.');
 
         $this->expectException(InvalidArgumentException::class);
         $runner->queueRetry($id, 'me');
@@ -257,6 +267,7 @@ final class NewApplicationsTest extends TestCase
             ['slug' => 's-1vcpu-2gb', 'available' => true, 'regions' => ['nyc3', 'tor1']], ['slug' => 's-1vcpu-1gb', 'available' => true, 'regions' => ['nyc3']]]])]);
         $plan = $this->apps()->plan('org-1', ['name' => 'shop', 'repository' => 'acme/shop', 'server' => ['mode' => 'new', 'region' => 'nyc3', 'size' => 's-1vcpu-1gb']]);
         $id = $this->apps()->start('org-1', $plan, 'me')['operation'];
+        $this->markDone($id, 'access');
         $runner = $this->app->make(OperationRunner::class);
         $meta = fn () => json_decode((string) DB::table('operations')->find($id)->meta, true);
 

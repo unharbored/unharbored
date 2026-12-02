@@ -8,7 +8,7 @@ use App\Lib\Auth\Org;
 use App\Lib\Auth\Projects;
 use App\Lib\Containers\ContainerApps;
 use App\Lib\Git\GitSources;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Sites\NewApplications;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -35,15 +35,15 @@ final class ContainerAppNewController extends Controller
         return Inertia::render('ContainerAppNew', ['kind' => $kind, 'options' => $this->options($kind)]);
     }
 
-    /** Repositories from the GitHub App, the team's servers with whether Docker is ready on each, and projects. */
+    /** Repositories from the connected GitHub account, the team's servers with whether Docker is ready on each, and projects. */
     private function options(string $kind): array
     {
-        $ready = DB::table('github_apps')->where('organization_id', Org::id())->exists();
+        $ready = app(GitHub::class)->connected(Org::id());
         $repos = [];
         $error = null;
         if ($kind === 'dockerfile' && $ready) {
             try {
-                $repos = Cache::remember('new-app:repos:'.Org::id(), 60, fn () => app(GitHubApp::class)->repositories(Org::id()));
+                $repos = Cache::remember('new-app:repos:'.Org::id(), 60, fn () => app(GitHub::class)->repositories(Org::id()));
             } catch (\Throwable $e) {
                 $error = 'GitHub would not list repositories: '.$e->getMessage();
             }
@@ -91,7 +91,7 @@ final class ContainerAppNewController extends Controller
                 return response()->json(app(GitSources::class)->branches(Org::id(), (string) $git['url'], (string) ($git['source'] ?? '')));
             }
 
-            return response()->json(app(GitHubApp::class)->branches(Org::id(), $repo));
+            return response()->json(app(GitHub::class)->branches(Org::id(), $repo));
         } catch (\Throwable) {
             return response()->json([]);
         }
@@ -111,7 +111,7 @@ final class ContainerAppNewController extends Controller
             return response()->json([]);
         }
         $url = ($git['url'] ?? '') !== '' ? (string) $git['url'] : $repo;
-        $source = ($git['url'] ?? '') !== '' ? (string) ($git['source'] ?? '') : 'github_app';
+        $source = ($git['url'] ?? '') !== '' ? (string) ($git['source'] ?? '') : 'github';
         $file = trim((string) $request->input('dockerfile')) ?: 'Dockerfile';
         try {
             $found = Cache::remember('wizard-docker:'.sha1("{$url}|{$source}|{$branch}|{$file}"), 30, fn () => app(GitSources::class)->dockerfile(Org::id(), $url, $source, $branch, $file) ?? false);

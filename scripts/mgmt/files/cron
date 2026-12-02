@@ -3,8 +3,6 @@
 17 3 * * * www-data cd /srv/cloud-manager/control-plane && /usr/bin/php artisan backup:database >> /var/lib/cloud-manager/backups/backup.log 2>&1
 # certbot renews on each site's primary; this puts renewed certificates on load balancers.
 41 4 * * * www-data cd /srv/cloud-manager/control-plane && /usr/bin/php artisan sites:sync-balancer-certificates >> /var/lib/cloud-manager/balancer-certificates.log 2>&1
-# GitHub never retries a webhook it failed to deliver; this asks it to.
-*/5 * * * * www-data cd /srv/cloud-manager/control-plane && /usr/bin/php artisan github:redeliver-failed >> /var/lib/cloud-manager/webhook-redelivery.log 2>&1
 # DigitalOcean removes autoscale pool members without telling anyone; this takes them off their sites.
 * * * * * www-data cd /srv/cloud-manager/control-plane && /usr/bin/php artisan sites:reconcile-pools >> /var/lib/cloud-manager/pools.log 2>&1
 # Each provider's regions and server sizes are read again once a day.

@@ -38,8 +38,9 @@ Route::middleware(['auth', 'member'])->group(function () {
     Route::delete('/account/ssh-keys/{key}', [AccountController::class, 'removeKey'])->name('account.keys.remove');
     Route::get('/servers/connect', [\App\Http\Controllers\ServerConnectController::class, 'show'])->name('servers.connect');
     Route::post('/servers/connect', [\App\Http\Controllers\ServerConnectController::class, 'store'])->name('servers.connect.store');
-    Route::post('/account/github/accounts', [AccountController::class, 'approveGithub'])->name('account.github.approve');
-    Route::delete('/account/github/accounts', [AccountController::class, 'removeGithub'])->name('account.github.remove');
+    Route::get('/account/github/connect', [GitHubController::class, 'connect'])->name('github.connect');
+    Route::get('/github/callback', [GitHubController::class, 'callback'])->name('github.callback');
+    Route::delete('/account/github', [GitHubController::class, 'disconnect'])->name('github.disconnect');
     Route::post('/account/composer', [AccountController::class, 'saveComposer'])->name('account.composer.save');
     Route::delete('/account/composer', [AccountController::class, 'removeComposer'])->name('account.composer.remove');
     Route::post('/account/aws', [AccountController::class, 'connectAws'])->name('account.aws.connect');
@@ -189,9 +190,6 @@ Route::middleware(['auth', 'member', 'site-active'])->group(function () {
     Route::delete('/tokens/{id}', [\App\Http\Controllers\TokensController::class, 'revoke'])->whereNumber('id')->name('tokens.revoke');
 });
 
-// The GitHub App manifest flow. Guarded by a one-time state from github:setup.
-Route::get('/github/setup', [GitHubController::class, 'setup'])->name('github.setup');
-Route::get('/github/callback', [GitHubController::class, 'callback'])->name('github.callback');
 
 // A scheduled job or the Laravel scheduler reporting that it ran. Public, since a
 // cron line has no session; the 40-hex token in the URL is the credential.

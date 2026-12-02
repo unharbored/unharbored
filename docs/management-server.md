@@ -68,7 +68,7 @@ Two things, kept **apart** from each other:
 1. **The database snapshots.** Encrypted secrets, the organisation CA's key
    (wrapped), the audit chain, every record. Useless without item 2.
 2. **The `.env`**, above all `VAULT_MASTER_KEY`. Without it, every secret in
-   every snapshot is unreadable: DigitalOcean token, GitHub App key, site
+   every snapshot is unreadable: DigitalOcean token, GitHub token, site
    `.env`s, the CA key. With it and a snapshot, everything comes back.
 
 Today the snapshots exist only on the server's own disk. That covers a bad

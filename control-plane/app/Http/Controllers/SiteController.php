@@ -230,7 +230,7 @@ final class SiteController extends Controller
             'reverbPort' => (bool) $row->reverb ? Sites::reverbPort($row) : null,
             'daemons' => $daemons,
             'repo' => $row->repository === null ? '' : $this->repo($row->repository),
-            'source' => $container !== null && $container['kind'] === 'image' ? 'Docker image' : ($row->git_source === 'github_app' ? 'GitHub App' : 'Deploy key'),
+            'source' => $container !== null && $container['kind'] === 'image' ? 'Docker image' : 'Deploy key',
             'push' => (bool) $row->push_to_deploy,
             'running' => $running ? ['id' => $running->id, 'title' => $running->title] : null,
             'failedLast' => $failedLast,

@@ -11,7 +11,7 @@ use App\Lib\Cloud\Spaces;
 use App\Lib\Containers\AppRecipes;
 use App\Lib\Containers\ContainerApps;
 use App\Lib\Gateway\GatewayClient;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Providers\Incus\Ingress;
 use App\Lib\Servers\FreebsdStack;
 use App\Lib\Servers\ServerStack;
@@ -57,7 +57,7 @@ final class Deployer
         private readonly Sites $sites,
         private readonly GatewayClient $gateway,
         private readonly AuditLog $audit,
-        private readonly GitHubApp $github,
+        private readonly GitHub $github,
     ) {}
 
     /** Stage names, in order, as $progress reports them. */
@@ -299,16 +299,10 @@ final class Deployer
         return ['release' => $releaseId, 'commit' => $commit];
     }
 
-    /** A read-only GitHub App token for a GitHub App repository, one hour; null for every other way of reaching git. */
+    /** A clone token for the repository. None: GitHub repositories are cloned with the application's deploy key, so a server never holds an account token. */
     private function sourceToken(stdClass $site): ?string
     {
-        if ($site->git_source !== 'github_app') {
-            return null;
-        }
-        $token = $this->github->installationToken($site->organization_id, GitHubApp::fullName($site->repository));
-        $this->say('token', 'GitHub App token for '.GitHubApp::fullName($site->repository).', read-only, one hour');
-
-        return $token;
+        return null;
     }
 
     /** Clones the branch into $path on one server. A token file is removed afterwards even when the clone fails. */
@@ -1048,7 +1042,7 @@ CONF;
     }
 
     /**
-     * Clones over HTTPS with an installation token. The token reaches git
+     * Clones over HTTPS with a token. The token reaches git
      * through a credential helper reading a file only the deploy user can
      * open, so it is never in a process's arguments or in the release's
      * .git/config, and the file is gone as soon as the clone finishes.
@@ -1059,7 +1053,7 @@ CONF;
     {
         $user = ServerStack::DEPLOY_USER;
         $file = self::tokenPath($site);
-        $url = 'https://github.com/'.GitHubApp::fullName($site->repository).'.git';
+        $url = 'https://github.com/'.GitHub::fullName($site->repository).'.git';
         $helper = "!f() { test \"\$1\" = get || exit 0; echo username=x-access-token; echo \"password=\$(cat {$file})\"; }; f";
 
         return [

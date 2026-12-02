@@ -7,7 +7,7 @@ namespace Tests\Feature\Sites;
 use App\Lib\Api\ApiTokens;
 use App\Lib\Audit\AuditLog;
 use App\Lib\Gateway\GatewayClient;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Sites\Deployer;
 use App\Lib\Sites\Previews;
 use App\Lib\Sites\Sites;
@@ -129,7 +129,7 @@ final class PreviewsTest extends TestCase
     public function test_its_first_deploy_runs_the_parents_seeder_after_migrating(): void
     {
         $preview = $this->app->make(Previews::class)->create($this->parent(), 'x', false);
-        $deployer = new Deployer($this->sites(), $this->app->make(GatewayClient::class), new AuditLog(), new GitHubApp(new HttpFactory(), $this->app->make(Vault::class), new AuditLog()));
+        $deployer = new Deployer($this->sites(), $this->app->make(GatewayClient::class), new AuditLog(), new GitHub(new HttpFactory(), $this->app->make(Vault::class), new AuditLog()));
         $seeder = (new \ReflectionMethod($deployer, 'seeder'))->invoke($deployer, $preview);
         $this->assertSame('PreviewSeeder', $seeder);
         $this->assertSame(['composer', 'migrate', 'seed', 'optimize'], array_column($deployer->buildRecipe('/r', true, $seeder)['steps'], 'id'));
@@ -189,7 +189,7 @@ final class PreviewsTest extends TestCase
 
     private function deployer(): Deployer
     {
-        return new Deployer($this->sites(), $this->app->make(GatewayClient::class), new AuditLog(), new GitHubApp(new HttpFactory(), $this->app->make(Vault::class), new AuditLog()));
+        return new Deployer($this->sites(), $this->app->make(GatewayClient::class), new AuditLog(), new GitHub(new HttpFactory(), $this->app->make(Vault::class), new AuditLog()));
     }
 
     private function migrates(stdClass $site): bool

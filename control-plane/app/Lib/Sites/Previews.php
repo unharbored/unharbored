@@ -6,8 +6,14 @@ namespace App\Lib\Sites;
 
 use App\Lib\Audit\Actor;
 use App\Lib\Audit\AuditLog;
+use App\Lib\Cloud\DatabaseClusters;
+use App\Lib\Containers\ContainerApps;
 use App\Lib\Gateway\GatewayClient;
+use App\Lib\GitHub\GitHub;
+use App\Lib\Operations\OperationRunner;
+use App\Lib\Servers\ServerStack;
 use App\Lib\Vault\Vault;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use RuntimeException;
@@ -162,7 +168,7 @@ final class Previews
         if ($parent->parent_site_id !== null) {
             throw new InvalidArgumentException('A preview cannot have previews of its own.');
         }
-        \App\Lib\Containers\ContainerApps::refuse($parent, 'previews');
+        ContainerApps::refuse($parent, 'previews');
         if (StaticVersions::isUpload($parent)) {
             throw new InvalidArgumentException('An application made from uploaded files has no branches to preview.');
         }
@@ -233,7 +239,7 @@ final class Previews
      * @param  array<string, mixed>  $payload
      * @return array{action: string, previews: list<string>}
      */
-    public function pullRequest(string $organizationId, array $payload): array
+    public function pullRequest(string $organizationId, array $payload, ?int $onlySite = null): array
     {
         $action = (string) ($payload['action'] ?? '');
         $pr = $payload['pull_request'] ?? [];
@@ -248,15 +254,15 @@ final class Previews
             return ['action' => 'ignored: from a fork', 'previews' => []];
         }
 
-        $runner = app(\App\Lib\Operations\OperationRunner::class);
+        $runner = app(OperationRunner::class);
         $actor = (string) ($payload['sender']['login'] ?? 'github');
-        $parents = DB::table('sites')->where('organization_id', $organizationId)->whereNull('archived_at')->whereNull('parent_site_id')->get()
+        $parents = DB::table('sites')->where('organization_id', $organizationId)->whereNull('archived_at')->whereNull('parent_site_id')->when($onlySite !== null, fn ($q) => $q->where('id', $onlySite))->get()
             ->filter(function ($site) use ($repository) {
                 if ($site->repository === null) {
                     return false; // an image application has no repository
                 }
                 try {
-                    return strtolower(\App\Lib\GitHub\GitHubApp::fullName($site->repository)) === $repository;
+                    return strtolower(GitHub::fullName($site->repository)) === $repository;
                 } catch (Throwable) {
                     return false;
                 }
@@ -334,7 +340,7 @@ final class Previews
             }
             $kept[] = $line;
         }
-        $root = '/home/'.\App\Lib\Servers\ServerStack::DEPLOY_USER."/{$preview->name}/shared";
+        $root = '/home/'.ServerStack::DEPLOY_USER."/{$preview->name}/shared";
         $about = ['fresh' => 'its own empty database', 'clone' => 'a copy of its database', 'shared' => "{$parent->name}'s own database (no migrations)", 'sqlite' => 'its own SQLite database'][$database];
 
         $env = rtrim(implode("\n", $kept))."\n\n# Preview of {$parent->name}: {$about}, its own cache, files and app key; mail goes to the log.\n"
@@ -386,7 +392,7 @@ final class Previews
                 ['name' => 'sh', 'args' => ['-c', 'certbot delete --non-interactive --cert-name '.escapeshellarg($preview->domain).' >/dev/null 2>&1; true']],
                 reason: "Removing preview {$preview->name}'s certificate");
             $done[] = 'certificate removed';
-            $clusters = app(\App\Lib\Cloud\DatabaseClusters::class);
+            $clusters = app(DatabaseClusters::class);
             // Its own database on the cluster, never a shared one: that is the parent's.
             if (($preview->preview_database ?? 'fresh') !== 'shared') {
                 array_push($done, ...$clusters->dropDatabase($preview));
@@ -411,7 +417,7 @@ final class Previews
         $out = [];
         foreach (DB::table('sites')->whereNull('archived_at')->whereNotNull('parent_site_id')->whereNotNull('preview_idle_days')->get() as $p) {
             $last = DB::table('operations')->where('site_id', $p->id)->whereIn('kind', ['deploy', 'preview_create'])->max('created_at') ?? $p->created_at;
-            if (\Illuminate\Support\Carbon::parse($last)->addDays((int) $p->preview_idle_days)->isPast()) {
+            if (Carbon::parse($last)->addDays((int) $p->preview_idle_days)->isPast()) {
                 $out[] = $p;
             }
         }

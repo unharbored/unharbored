@@ -35,7 +35,7 @@ const form = useFilters(props.filters, ['filters', 'records']);
     <Field label="Resource" v-slot="{ id }">
       <select :id="id" v-model="form.resource">
         <option value="">All</option><option value="site">Sites</option><option value="node">Nodes</option>
-        <option value="credential">Credentials</option><option value="github_app">GitHub</option><option value="repository">Repositories</option>
+        <option value="credential">Credentials</option><option value="github">GitHub</option><option value="repository">Repositories</option>
       </select>
     </Field>
     <Check v-model="form.failed" class="self-end">Failed only</Check>

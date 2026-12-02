@@ -10,6 +10,7 @@ use App\Lib\Auth\Projects;
 use App\Lib\Containers\AppRecipes;
 use App\Lib\Containers\ContainerApps;
 use App\Lib\Git\GitRepo;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Operations\Present;
 use App\Lib\Providers\Incus\Ingress;
 use App\Lib\Servers\FreebsdStack;
@@ -32,8 +33,8 @@ use stdClass;
  * .env live in the vault; the node receives them in the setup recipe, which
  * is re-applied on every deploy so a changed .env takes effect then.
  *
- * Deploy keys are registered on GitHub by hand for now. A GitHub App replaces
- * them later, at which point nothing long-lived is stored on the node.
+ * Deploy keys are put on GitHub for the team when it is connected, and added by hand otherwise. A node only ever
+ * holds that one read-only key.
  */
 final class Sites
 {
@@ -1606,7 +1607,7 @@ final class Sites
      */
     public function setGitSource(stdClass $site, string $source, bool $pushToDeploy): stdClass
     {
-        if (! in_array($source, ['deploy_key', 'github_app', 'https'], true)) {
+        if (! in_array($source, ['deploy_key', 'https'], true)) {
             throw new InvalidArgumentException("Unknown git source {$source}.");
         }
 
@@ -2337,6 +2338,35 @@ final class Sites
         DB::table('sites')->where('id', $site->id)->update(['git_host_key' => trim($line), 'updated_at' => now()]);
     }
 
+    /** The address a Git host posts pushes to for this application. */
+    public function hookUrl(stdClass $site): string
+    {
+        return rtrim((string) config('app.url'), '/').'/api/git/hook/'.$site->id.'/'.$this->webhookSecret($site);
+    }
+
+    /**
+     * Puts the application's read-only deploy key and its push webhook on its GitHub repository, as the team's connected account.
+     *
+     * @return array{key: ?string, hook: ?string} what went wrong with each, or null for each that is in place
+     */
+    public function addToGitHub(stdClass $site): array
+    {
+        $github = app(GitHub::class);
+        $full = GitRepo::parse((string) $site->repository)->path;
+        try {
+            $key = $github->addDeployKey($site->organization_id, $full, "Unharbored: {$site->name}", (string) $site->deploy_key_public);
+        } catch (\Throwable $e) {
+            return ['key' => $e->getMessage(), 'hook' => null];
+        }
+        try {
+            $hook = $github->addWebhook($site->organization_id, $full, $this->hookUrl($site), $this->webhookSecret($site));
+        } catch (\Throwable $e) {
+            $hook = $e->getMessage();
+        }
+
+        return ['key' => $key, 'hook' => $hook];
+    }
+
     /** The secret in the application's webhook address, made on first use. Anyone who has it can ask for a deploy of the configured branch, nothing more. */
     public function webhookSecret(stdClass $site): string
     {
@@ -2350,7 +2380,7 @@ final class Sites
         return $secret;
     }
 
-    /** Gives $to the same way into the repository as $from: its deploy key, or the GitHub App. */
+    /** Gives $to the same way into the repository as $from: its deploy key, or the way GitHub was set up for it. */
     public function copyGitAccess(stdClass $from, stdClass $to): void
     {
         $key = $this->vault->get($from->organization_id, self::deployKeySecret(self::home($from), $from->name));

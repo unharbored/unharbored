@@ -125,7 +125,7 @@ const heading = computed(() => (props.kind === 'image' ? 'From a Docker image' :
 
   <template v-if="step === 1">
     <template v-if="kind === 'dockerfile'">
-      <Panel title="Repository" note="From your GitHub App, or any repository on any Git host">
+      <Panel title="Repository" note="From your GitHub account, or any repository on any Git host">
           <span v-if="!opts.appReady" class="text-[13px] text-faint">GitHub is not connected, so your repositories cannot be listed here. You can still paste any repository's address below.</span>
           <template v-else>
             <span v-if="opts.error" class="text-failed">{{ opts.error }}</span>

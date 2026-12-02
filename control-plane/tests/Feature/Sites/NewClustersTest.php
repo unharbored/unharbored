@@ -133,7 +133,7 @@ final class NewClustersTest extends TestCase
         $runner = $this->app->make(OperationRunner::class);
         $op = $started['operation'];
         // Up to the cluster: the earlier steps are done.
-        DB::table('operations')->where('id', $op)->update(['meta' => json_encode(array_replace(json_decode((string) DB::table('operations')->find($op)->meta, true), ['done' => ['server', 'address']]))]);
+        DB::table('operations')->where('id', $op)->update(['meta' => json_encode(array_replace(json_decode((string) DB::table('operations')->find($op)->meta, true), ['done' => ['server', 'address', 'access']]))]);
 
         $this->assertSame('waiting', $runner->run($op));
 

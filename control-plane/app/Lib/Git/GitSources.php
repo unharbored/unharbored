@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Lib\Git;
 
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use InvalidArgumentException;
 use Throwable;
 
@@ -12,18 +12,19 @@ use Throwable;
  * How an application reaches its code, for a repository the user typed or
  * picked, on any host:
  *
- *   github_app   our GitHub App can read it (a short-lived token per deploy)
+ *   github       the team's connected GitHub account can read it: listed and detected through the account, and
+ *                cloned with a read-only deploy key that Unharbored adds to the repository
  *   https        open to anyone: cloned with no credential
  *   deploy_key   private, anywhere: cloned over SSH with a read-only key made
  *                for this application, which the user adds on the host
  *
- * A repository the GitHub App can read always uses it. Otherwise public wins,
+ * A repository the connected GitHub account can read always uses it. Otherwise public wins,
  * since it needs nothing from the user, and a key is the fallback that works on
  * every host.
  */
 final class GitSources
 {
-    public function __construct(private readonly GitHubApp $github, private readonly GitRemote $remote) {}
+    public function __construct(private readonly GitHub $github, private readonly GitRemote $remote) {}
 
     /**
      * @return array{url: string, source: string, host: string, display: string, default: ?string, branches: list<string>,
@@ -36,7 +37,7 @@ final class GitSources
         $repo = GitRepo::parse($input);
 
         if ($repo->isGitHub() && $this->github->find($organizationId) !== null && $this->github->canRead($organizationId, $repo->path)) {
-            return $this->result($repo, 'github_app', null, null, 'Read through your GitHub App.');
+            return $this->result($repo, 'github', null, null, 'Read through your connected GitHub account. Unharbored adds a read-only deploy key and a push webhook to it.');
         }
 
         try {
@@ -68,7 +69,7 @@ final class GitSources
         $repo = GitRepo::parse((string) $site->repository);
         try {
             return match ($site->git_source) {
-                'github_app' => $this->github->branches($site->organization_id, $repo->path),
+                'github' => $this->github->branches($site->organization_id, $repo->path),
                 'https' => $this->remote->publicRefs($repo)['branches'] ?? null,
                 default => $deployKey === null || $deployKey === '' ? null : ($this->remote->refsWithKey($repo, $deployKey)['branches'] ?? null),
             };
@@ -83,7 +84,7 @@ final class GitSources
         $repo = GitRepo::parse($url);
         try {
             return match ($source) {
-                'github_app' => $this->github->branches($organizationId, $repo->path),
+                'github' => $this->github->branches($organizationId, $repo->path),
                 'https' => $this->remote->publicRefs($repo)['branches'] ?? [],
                 default => [],
             };
@@ -98,8 +99,8 @@ final class GitSources
         $repo = GitRepo::parse($url);
 
         return match ($source) {
-            'github_app' => $this->github->detect($organizationId, $repo->path, $branch, $dir),
-            'https' => GitHubApp::summarise(fn (string $file) => $this->remote->rawFile($repo, $branch, $dir === '' ? $file : "{$dir}/{$file}")),
+            'github' => $this->github->detect($organizationId, $repo->path, $branch, $dir),
+            'https' => GitHub::summarise(fn (string $file) => $this->remote->rawFile($repo, $branch, $dir === '' ? $file : "{$dir}/{$file}")),
             default => ['framework' => null, 'php' => null, 'frontend' => null, 'env' => []],
         };
     }
@@ -118,7 +119,7 @@ final class GitSources
         $paths = null;
         $read = null;
         try {
-            if ($source === 'github_app') {
+            if ($source === 'github') {
                 $paths = $this->github->paths($organizationId, $repo->path, $branch);
                 $read = $this->github->reader($organizationId, $repo->path, $branch);
             } elseif ($source === 'https') {
@@ -150,7 +151,7 @@ final class GitSources
         $repo = GitRepo::parse($url);
         try {
             $read = match ($source) {
-                'github_app' => $this->github->reader($organizationId, $repo->path, $branch),
+                'github' => $this->github->reader($organizationId, $repo->path, $branch),
                 'https' => fn (string $f): ?string => $this->remote->rawFile($repo, $branch, $f),
                 default => null,
             };
@@ -172,7 +173,7 @@ final class GitSources
         $repo = GitRepo::parse($url);
         try {
             $read = match ($source) {
-                'github_app' => $this->github->reader($organizationId, $repo->path, $branch),
+                'github' => $this->github->reader($organizationId, $repo->path, $branch),
                 'https' => fn (string $file): ?string => $this->remote->rawFile($repo, $branch, $file),
                 default => null,
             };

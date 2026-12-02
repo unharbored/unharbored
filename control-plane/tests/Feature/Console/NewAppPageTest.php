@@ -60,7 +60,7 @@ final class NewAppPageTest extends TestCase
         Queue::fake();
         $review = $this->check(['env' => ['STRIPE_SECRET' => 'sk_test_1']])->assertOk();
         $this->assertSame(['shop', 'single'], [$review->json('name'), $review->json('compute')]);
-        $this->assertSame('address → deploy → https', implode(' → ', array_slice($review->json('steps'), 0, 3)));
+        $this->assertSame('address → access → deploy', implode(' → ', array_slice($review->json('steps'), 0, 3)));
         $this->assertStringContainsString('SQLite', $review->json('summary'));
         $this->assertStringContainsString('cache in the database', $review->json('summary'));
         $this->assertSame(1, count($review->json('env')));
@@ -128,7 +128,7 @@ final class NewAppPageTest extends TestCase
 
     public function test_changing_provider_does_not_ask_github_for_the_repositories_again(): void
     {
-        DB::table('github_apps')->insert(['organization_id' => 'org-1', 'app_id' => 1, 'slug' => 's', 'owner' => 'acme-dev', 'html_url' => 'h', 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('github_connections')->insert(['organization_id' => 'org-1', 'login' => 'acme-dev', 'created_at' => now(), 'updated_at' => now()]);
         Http::fake();
 
         $options = $this->getJson('/apps/new/options?provider=digitalocean&repositories=0')->assertOk()->json();

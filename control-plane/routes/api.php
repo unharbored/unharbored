@@ -5,7 +5,6 @@ declare(strict_types=1);
 use App\Http\Controllers\AgentDownloadController;
 use App\Http\Controllers\EnrollmentController;
 use App\Http\Controllers\GatewayEventController;
-use App\Http\Controllers\GitHubController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -61,15 +60,6 @@ Route::get('/agent/{platform}/sha256', [AgentDownloadController::class, 'checksu
 Route::get('/static/{version}', [\App\Http\Controllers\StaticVersionDownloadController::class, 'show'])
     ->whereNumber('version')->middleware(['signed', 'throttle:30,1'])
     ->name('static.version');
-
-/*
- * GitHub webhook deliveries for one organisation's app. Authenticated by the
- * HMAC signature over the body, with the secret GitHub issued at setup.
- */
-Route::post('/github/webhook/{organization}', [GitHubController::class, 'webhook'])
-    ->where('organization', '[A-Za-z0-9_-]+')
-    ->middleware('throttle:120,1')
-    ->name('github.webhook');
 
 // The public API: a bearer token from the console's API page, scoped read,
 // deploy or manage. See docs/api.md.

@@ -9,7 +9,7 @@ use App\Lib\Auth\Projects;
 use App\Lib\Cloud\DatabaseClusters;
 use App\Lib\Git\AppDetector;
 use App\Lib\Git\GitSources;
-use App\Lib\GitHub\GitHubApp;
+use App\Lib\GitHub\GitHub;
 use App\Lib\Providers\Catalog;
 use App\Lib\Providers\Providers;
 use App\Lib\Providers\Shapes;
@@ -19,7 +19,6 @@ use App\Lib\Sites\Sites;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -46,12 +45,12 @@ final class NewAppController extends Controller
     /** @param  bool  $withRepositories  false when only the provider changed: the page already has the repositories, and listing them waits on GitHub. */
     public function options(string $provider, bool $withRepositories = true): array
     {
-        $ready = DB::table('github_apps')->where('organization_id', Org::id())->exists();
+        $ready = app(GitHub::class)->connected(Org::id());
         $repos = [];
         $error = null;
         if ($ready && $withRepositories) {
             try {
-                $repos = Cache::remember('new-app:repos:'.Org::id(), 60, fn () => app(GitHubApp::class)->repositories(Org::id()));
+                $repos = Cache::remember('new-app:repos:'.Org::id(), 60, fn () => app(GitHub::class)->repositories(Org::id()));
             } catch (\Throwable $e) {
                 $error = 'GitHub would not list repositories: '.$e->getMessage();
             }
@@ -109,7 +108,7 @@ final class NewAppController extends Controller
         return response()->json(['sizes' => array_map(Catalog::sizeLabel(...), $sizes)]);
     }
 
-    /** How a repository typed in is reached (the GitHub App, no login, or a deploy key), and what it holds. */
+    /** How a repository typed in is reached (your GitHub account, no login, or a deploy key), and what it holds. */
     public function inspect(Request $request): JsonResponse
     {
         Gate::authorize('create');
@@ -133,7 +132,7 @@ final class NewAppController extends Controller
                 return response()->json(app(GitSources::class)->branches(Org::id(), (string) $git['url'], (string) ($git['source'] ?? '')));
             }
 
-            return response()->json(app(GitHubApp::class)->branches(Org::id(), $repo));
+            return response()->json(app(GitHub::class)->branches(Org::id(), $repo));
         } catch (\Throwable) {
             return response()->json([]);
         }
@@ -149,7 +148,7 @@ final class NewAppController extends Controller
     private function resolve(string $repo, string $branch, array $git, string $rootDir, bool $rootSet): array
     {
         $url = ($git['url'] ?? '') !== '' ? (string) $git['url'] : $repo;
-        $source = ($git['url'] ?? '') !== '' ? (string) ($git['source'] ?? '') : 'github_app';
+        $source = ($git['url'] ?? '') !== '' ? (string) ($git['source'] ?? '') : 'github';
         $sources = app(GitSources::class);
         $scan = Cache::remember('wizard-scan:'.sha1("{$url}|{$source}|{$branch}"), 60, fn () => $sources->scan(Org::id(), $url, $source, $branch));
         $apps = $scan['apps'];
@@ -193,7 +192,7 @@ final class NewAppController extends Controller
             $dir = $this->resolve($repo, $branch, $git, (string) $request->input('rootDir'), $request->boolean('rootSet'))['dir'] ?? '';
             $found = ($git['url'] ?? '') !== ''
                 ? app(GitSources::class)->detect(Org::id(), (string) $git['url'], (string) ($git['source'] ?? ''), $branch, $dir)
-                : app(GitHubApp::class)->detect(Org::id(), $repo, $branch, $dir);
+                : app(GitHub::class)->detect(Org::id(), $repo, $branch, $dir);
         } catch (\Throwable $e) {
             return response()->json(['error' => $e->getMessage()]);
         }

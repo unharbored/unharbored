@@ -45,7 +45,7 @@ application: if it goes down, every site keeps serving
 
 | Module (`app/Lib/`) | Responsibility |
 |---|---|
-| `Vault/` | Envelope encryption for customer secrets (DigitalOcean tokens, GitHub App key, site `.env`s, CA keys). One master key, `VAULT_MASTER_KEY`. |
+| `Vault/` | Envelope encryption for customer secrets (DigitalOcean tokens, GitHub token, site `.env`s, CA keys). One master key, `VAULT_MASTER_KEY`. |
 | `Audit/` | Append-only, hash-chained audit log. Every privileged action, including every command sent to a node, is recorded. |
 | `Resources/` | A persisted state machine for every paid resource in a customer account, so a failed provision is resumable, not orphaned. |
 | `DigitalOcean/` | API client with per-tenant rate limiting. |
@@ -56,7 +56,7 @@ application: if it goes down, every site keeps serving
 | `Operations/` | Long-running actions (deploy, rollback, install, agent upgrade, base image build) recorded as operations with stages and run on the queue. |
 | `Sites/` | Sites and the `Deployer`. |
 | `Servers/` | The server stack recipe, bring-your-own-server installs, agent upgrades and node removal. |
-| `GitHub/` | The per-organisation GitHub App: push-to-deploy webhooks and clone tokens. |
+| `GitHub/` | A team's GitHub connection (one OAuth app per instance): repository lists, and the deploy key and push webhook added to each repository. |
 | `Agent/` | The agent binaries served to booting nodes. |
 | `Auth/` | Console sign-in with TOTP. |
 
@@ -196,7 +196,6 @@ These are defined in `scripts/mgmt/files/cron`:
 | Schedule | Command | Why |
 |---|---|---|
 | every minute | `sites:reconcile-pools` | Detach pool members DigitalOcean removed |
-| every 5 min | `github:redeliver-failed` | GitHub never retries a failed webhook |
 | daily 03:17 | `backup:database` | Snapshot of the SQLite database, 14 kept |
 | daily 04:41 | `sites:sync-balancer-certificates` | Copy renewed certificates onto load balancers |
 | daily 05:23 | `images:refresh` | Rebuild base images older than 30 days |
