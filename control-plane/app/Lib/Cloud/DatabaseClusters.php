@@ -59,6 +59,12 @@ final class DatabaseClusters
         return app(DatabaseServers::class);
     }
 
+    /** A cluster brought in from Vultr is VultrDatabases' to talk to; what every cluster shares stays here. */
+    private function vultr(): VultrDatabases
+    {
+        return app(VultrDatabases::class);
+    }
+
     /** Starts creating a cluster. It takes DigitalOcean several minutes to come online; refresh() follows it. */
     public function create(string $organizationId, string $slug, string $engine, string $region, string $size): ResourceRecord
     {
@@ -162,11 +168,7 @@ final class DatabaseClusters
             throw new InvalidArgumentException('That cluster is already here.');
         }
 
-        $base = trim(substr((string) preg_replace('/[^a-z0-9-]+/', '-', strtolower((string) ($db['name'] ?? 'cluster'))), 0, 26), '-') ?: 'cluster';
-        $slug = $base;
-        for ($n = 2; DB::table('resources')->where('organization_id', $organizationId)->where('type', 'database_cluster')->where('slug', $slug)->exists(); $n++) {
-            $slug = "{$base}-{$n}";
-        }
+        $slug = self::adoptedSlug($organizationId, (string) ($db['name'] ?? 'cluster'));
         $ca = base64_decode((string) ($client->get('databases/'.rawurlencode($clusterId).'/ca')['ca']['certificate'] ?? ''), true) ?: null;
         $resource = $this->resources->declare($organizationId, 'database_cluster', $slug, [
             'engine' => $db['engine'], 'region' => $db['region'] ?? null, 'size' => $db['size'] ?? null, 'version' => $db['version'] ?? null,
@@ -182,6 +184,18 @@ final class DatabaseClusters
         return $resource;
     }
 
+    /** A free slug for a cluster brought in, from the name it has at its provider. */
+    public static function adoptedSlug(string $organizationId, string $name): string
+    {
+        $base = trim(substr((string) preg_replace('/[^a-z0-9-]+/', '-', strtolower($name)), 0, 26), '-') ?: 'cluster';
+        $slug = $base;
+        for ($n = 2; DB::table('resources')->where('organization_id', $organizationId)->where('type', 'database_cluster')->where('slug', $slug)->exists(); $n++) {
+            $slug = "{$base}-{$n}";
+        }
+
+        return $slug;
+    }
+
     /** True for a cluster that was brought in rather than made here. */
     public static function isAdopted(ResourceRecord $cluster): bool
     {
@@ -195,7 +209,8 @@ final class DatabaseClusters
      */
     public function refresh(ResourceRecord $resource): ResourceRecord
     {
-        if (DatabaseServers::isSelfRun($resource)) {
+        // Vultr clusters are only ever brought in, already running.
+        if (DatabaseServers::isSelfRun($resource) || VultrDatabases::isVultr($resource)) {
             return $resource;
         }
         $actor = Actor::system('control-plane');
@@ -235,14 +250,27 @@ final class DatabaseClusters
 
             return $this->selfRun()->attach($site, $cluster);
         }
-        $rule = $this->ruleFor($site->organization_id, $site->node_id);
-
         $actor = Actor::system('control-plane');
+        $name = str_replace('-', '_', $site->name);
+        $this->assertDatabaseIsOurs((object) ((array) $site + ['database_cluster_id' => $cluster->id]), $name);
+        $engine = (string) $cluster->attributes['engine'];
+
+        if (VultrDatabases::isVultr($cluster)) {
+            // The server is trusted first: the grant below runs from it.
+            $done = [$this->vultr()->admit($site->organization_id, $cluster, $site->node_id)];
+            $made = $this->vultr()->provision($site, $cluster, $name, mustBeNew: self::isAdopted($cluster) && ($site->database_cluster_id ?? null) !== $cluster->id);
+            $done = [...$done, ...$made['done']];
+            $password = $made['password'];
+            $this->grant($site, $cluster, $engine, $name, $made['admin_user'], $made['admin_password']);
+            $done[] = "user {$name} owns what it needs in database {$name}";
+
+            return $this->pointSiteAt($site, $cluster, $name, $password, $done, $actor);
+        }
+
+        $rule = $this->ruleFor($site->organization_id, $site->node_id);
         $client = $this->credentials->clientFor($site->organization_id, "Attaching {$site->name} to {$cluster->slug}", $actor);
         $cid = $cluster->externalId;
-        $name = str_replace('-', '_', $site->name);
         $done = [];
-        $this->assertDatabaseIsOurs((object) ((array) $site + ['database_cluster_id' => $cluster->id]), $name);
         if (self::isAdopted($cluster) && ($site->database_cluster_id ?? null) !== $cluster->id) {
             $this->assertNothingCalledOnAdopted($client, $cid, $cluster, $name);
         }
@@ -283,11 +311,22 @@ final class DatabaseClusters
         // from PostgreSQL 15 an ordinary user cannot create tables in its
         // public schema: the first real deploy failed exactly there. Grant
         // the site's user its own database and nothing else.
-        $engine = (string) $cluster->attributes['engine'];
         $admin = $client->get("databases/{$cid}")['database']['connection'] ?? [];
         $this->grant($site, $cluster, $engine, $name, (string) ($admin['user'] ?? 'doadmin'), (string) ($admin['password'] ?? ''));
         $done[] = "user {$name} owns what it needs in database {$name}";
 
+        return $this->pointSiteAt($site, $cluster, $name, $password, $done, $actor);
+    }
+
+    /**
+     * The last part of every attach: the site's .env points at its database on the cluster, and it is recorded.
+     *
+     * @param  list<string>  $done
+     * @return list<string>
+     */
+    private function pointSiteAt(stdClass $site, ResourceRecord $cluster, string $name, #[\SensitiveParameter] string $password, array $done, Actor $actor): array
+    {
+        $engine = (string) $cluster->attributes['engine'];
         $this->sites->setInjected($site, [
             'DB_CONNECTION' => $engine === 'pg' ? 'pgsql' : 'mysql',
             'DB_HOST' => (string) $cluster->attributes['host'],
@@ -387,6 +426,11 @@ final class DatabaseClusters
 
             return $this->selfRun()->dropDatabase($site, $own);
         }
+        if ($own !== null && VultrDatabases::isVultr($own)) {
+            $this->assertDatabaseIsOurs($site, str_replace('-', '_', (string) $site->name));
+
+            return $this->vultr()->drop($site->organization_id, $own, str_replace('-', '_', (string) $site->name));
+        }
         $cid = $site->database_cluster_id !== null ? DB::table('resources')->where('id', $site->database_cluster_id)->value('external_id') : null;
         if ($cid === null) {
             return [];
@@ -427,6 +471,11 @@ final class DatabaseClusters
             $record = $this->resources->findById((int) $id);
             if ($record !== null && DatabaseServers::isSelfRun($record)) {
                 $done[] = $this->selfRun()->admitServer($site, $nodeId, $record);
+
+                continue;
+            }
+            if ($record !== null && VultrDatabases::isVultr($record)) {
+                $done[] = $this->vultr()->admit($site->organization_id, $record, $nodeId);
 
                 continue;
             }
@@ -488,6 +537,14 @@ final class DatabaseClusters
             if ($record !== null && DatabaseServers::isSelfRun($record)) {
                 try {
                     $done[] = $this->selfRun()->releaseServer($site, $nodeId, $record);
+                } catch (InvalidArgumentException) {
+                }
+
+                continue;
+            }
+            if ($record !== null && VultrDatabases::isVultr($record)) {
+                try {
+                    $done[] = $this->vultr()->release($site->organization_id, $record, $nodeId);
                 } catch (InvalidArgumentException) {
                 }
 
@@ -585,6 +642,19 @@ final class DatabaseClusters
         if (DatabaseServers::isSelfRun($cluster)) {
             return $this->selfRun()->createDatabase($site, $cluster, $name);
         }
+        $engine = (string) $cluster->attributes['engine'];
+        if (VultrDatabases::isVultr($cluster)) {
+            $made = $this->vultr()->provision($site, $cluster, $name, mustBeNew: true);
+            try {
+                $this->grant($site, $cluster, $engine, $name, $made['admin_user'], $made['admin_password']);
+            } catch (\Throwable $e) {
+                $this->discardDatabase($site, $cluster, $name);
+                throw $e;
+            }
+
+            return ['engine' => $engine === 'pg' ? 'pgsql' : 'mysql', 'host' => (string) $cluster->attributes['host'], 'port' => (int) $cluster->attributes['port'],
+                'database' => $name, 'username' => $name, 'password' => $made['password']];
+        }
         $client = $this->credentials->clientFor($site->organization_id, "Creating database {$name} on {$cluster->slug}", Actor::system('control-plane'));
         $cid = $cluster->externalId;
         $taken = array_column($client->get("databases/{$cid}/dbs")['dbs'] ?? [], 'name');
@@ -597,7 +667,6 @@ final class DatabaseClusters
         try {
             $user = $client->post("databases/{$cid}/users", ['name' => $name])['user'] ?? [];
             $password = (string) ($user['password'] ?? throw new RuntimeException('DigitalOcean created the user but returned no password.'));
-            $engine = (string) $cluster->attributes['engine'];
             $admin = $client->get("databases/{$cid}")['database']['connection'] ?? [];
             $this->grant($site, $cluster, $engine, $name, (string) ($admin['user'] ?? 'doadmin'), (string) ($admin['password'] ?? ''));
         } catch (\Throwable $e) {
@@ -614,6 +683,14 @@ final class DatabaseClusters
     {
         if (DatabaseServers::isSelfRun($cluster)) {
             $this->selfRun()->discardDatabase($site, $cluster, $name);
+
+            return;
+        }
+        if (VultrDatabases::isVultr($cluster)) {
+            try {
+                $this->vultr()->drop($site->organization_id, $cluster, $name);
+            } catch (\Throwable) {
+            }
 
             return;
         }
@@ -641,7 +718,7 @@ final class DatabaseClusters
     private function grant(stdClass $site, ResourceRecord $cluster, string $engine, string $name, string $adminUser, #[\SensitiveParameter] string $adminPassword): void
     {
         if ($adminPassword === '') {
-            throw new RuntimeException('DigitalOcean did not return the admin credentials needed to grant the site its database.');
+            throw new RuntimeException("{$cluster->provider} did not return the admin credentials needed to grant the site its database.");
         }
         $script = '/root/.cm-db-grant.php';
         $caFile = '/root/.cm-db-grant-ca.crt';
@@ -710,7 +787,8 @@ final class DatabaseClusters
     public function backups(ResourceRecord $cluster, ?\DateTimeInterface $since = null): array
     {
         // A server we run has no provider-side backups: the nightly site dumps are what protect it.
-        if (DatabaseServers::isSelfRun($cluster)) {
+        // Nor is restoring from a Vultr cluster's backups built.
+        if (DatabaseServers::isSelfRun($cluster) || VultrDatabases::isVultr($cluster)) {
             return [];
         }
         $client = $this->credentials->clientFor($cluster->organizationId, "Listing backups of {$cluster->slug}", Actor::system('control-plane'));

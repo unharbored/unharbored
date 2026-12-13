@@ -20,6 +20,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Inertia\Inertia;
@@ -94,7 +95,8 @@ final class AccountController
                 'id' => $i->id, 'email' => $i->email, 'role' => $i->role, 'by' => $i->invited_by,
                 'expires' => \Illuminate\Support\Carbon::parse($i->expires_at)->diffForHumans(),
             ])->all(),
-            'suggestions' => $this->peopleElsewhere()->map(fn ($u) => ['name' => $u->name, 'email' => $u->email])->all(),
+            // Teammates from the user's other teams, who can be added here without an invitation.
+            'teammates' => $this->peopleElsewhere()->map(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'email' => $u->email])->all(),
         ];
     }
 
@@ -189,7 +191,10 @@ final class AccountController
         ];
     }
 
-    /** People in the user's other organisations who are not in this one yet, offered as invite suggestions. */
+    /**
+     * People who are, right now, members of a team the user is also in, and not in this one yet.
+     * Only current memberships count: someone who has left every team in common is not shown.
+     */
     private function peopleElsewhere(): \Illuminate\Support\Collection
     {
         $mine = Org::mine((int) auth()->id());
@@ -198,7 +203,7 @@ final class AccountController
 
         return User::join('memberships', 'memberships.user_id', '=', 'users.id')
             ->whereIn('memberships.organization_id', $mine)->whereNotIn('users.id', $here)
-            ->distinct()->orderBy('users.name')->get(['users.name', 'users.email'])
+            ->distinct()->orderBy('users.name')->get(['users.id', 'users.name', 'users.email'])
             ->reject(fn ($u) => $invited->contains(strtolower($u->email)))->values();
     }
 
@@ -287,6 +292,39 @@ final class AccountController
 
         // The link is shown once: only its hash is kept.
         return $this->tab('people')->with('invite', ['email' => strtolower($email)] + $sent);
+    }
+
+    /** Adds someone from another of the user's teams to this one, with no invitation: they already have an account. */
+    public function addTeammate(Request $request): RedirectResponse
+    {
+        Gate::authorize('members');
+        $data = $request->validate(['user_id' => 'required|integer', 'role' => 'sometimes|in:'.implode(',', Roles::all())]);
+        $data['role'] ??= Roles::DEVELOPER;
+        if ($data['role'] === Roles::OWNER && ! Gate::allows('ownership')) {
+            return back()->withErrors(['teammate' => 'Only an Owner can add an Owner.']);
+        }
+        // Checked against the same list the page shows, so nobody outside a shared team can be added by id.
+        $target = $this->peopleElsewhere()->firstWhere('id', (int) $data['user_id']);
+        if ($target === null) {
+            return back()->withErrors(['teammate' => 'That person is not in any of your teams.']);
+        }
+
+        DB::table('memberships')->insert(['user_id' => $target->id, 'organization_id' => Org::id(), 'role' => $data['role'], 'created_at' => now(), 'updated_at' => now()]);
+        $this->audit->record(Org::id(), $this->actor($request), 'user.added', metadata: ['email' => $target->email, 'role' => $data['role']], ipAddress: $request->ip(), userAgent: (string) $request->userAgent());
+
+        // They are in already; the email only tells them so. A server without mail just skips it.
+        $team = (string) (DB::table('organizations')->where('id', Org::id())->value('name') ?: Org::id());
+        $told = false;
+        if (! in_array(config('mail.default'), ['log', 'array', null], true)) {
+            try {
+                Mail::raw("{$request->user()->email} added you to {$team} on Unharbored as ".ucfirst($data['role']).".\n\nSign in as usual and switch to it from the team menu: ".route('sites')."\n\nIf you did not expect this, ask them or leave the team.",
+                    fn ($m) => $m->to($target->email)->subject("[Unharbored] You were added to {$team}"));
+                $told = true;
+            } catch (\Throwable) {
+            }
+        }
+
+        return $this->tab('people')->with('status', "{$target->email} was added.".($told ? ' They were emailed to let them know.' : ''));
     }
 
     /** Anyone signed in can start an organisation of their own; they are its Owner. */

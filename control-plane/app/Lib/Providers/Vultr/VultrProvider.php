@@ -76,6 +76,12 @@ final class VultrProvider extends TokenApiProvider implements LiveCatalog
         return new VultrServers($this->client($this->token($organizationId, $reason, $actor)));
     }
 
+    /** The API itself, for what is not a server: managed databases brought in (VultrDatabases). */
+    public function api(string $organizationId, string $reason, ?Actor $actor = null): VultrClient
+    {
+        return new VultrClient($this->http, $this->token($organizationId, $reason, $actor));
+    }
+
     protected function client(string $token): TokenApiClient
     {
         return new VultrClient($this->http, $token);

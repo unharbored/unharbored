@@ -545,7 +545,7 @@ final class DatabaseServers
      * The address a server reaches the cluster from: the one it was created with, or the one it enrolled from.
      * If it changes, the server loses the cluster until admitted again.
      */
-    private function addressOf(string $organizationId, string $nodeId): string
+    public function addressOf(string $organizationId, string $nodeId): string
     {
         $server = $this->resources->find($organizationId, 'server', strstr($nodeId, '.', true) ?: $nodeId);
         $address = $server !== null ? ProviderServer::publicAddress($server->attributes) : null;

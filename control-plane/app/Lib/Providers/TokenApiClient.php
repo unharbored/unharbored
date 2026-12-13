@@ -42,6 +42,15 @@ abstract class TokenApiClient
         return $this->send('POST', $path, [], $payload, []) ?? throw new Rejected($this->name().' answered 404 to '.$path);
     }
 
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    public function put(string $path, array $payload): array
+    {
+        return $this->send('PUT', $path, [], $payload, []) ?? throw new Rejected($this->name().' answered 404 to '.$path);
+    }
+
     public function delete(string $path): void
     {
         $this->send('DELETE', $path, [], [], []);
@@ -60,6 +69,7 @@ abstract class TokenApiClient
             $response = match ($method) {
                 'GET' => $request->get($this->base.$path, $query),
                 'POST' => $request->post($this->base.$path, $payload),
+                'PUT' => $request->put($this->base.$path, $payload),
                 'DELETE' => $request->delete($this->base.$path),
             };
         } catch (ConnectionException $e) {
