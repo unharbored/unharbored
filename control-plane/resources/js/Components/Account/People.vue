@@ -36,7 +36,7 @@ const ucfirst = (s) => s.charAt(0).toUpperCase() + s.slice(1);
           <td class="text-right">
             <Disclosure v-if="can('members') && u.id !== userId" label="Remove" small danger>
               <Form :action="`/account/users/${u.id}`" method="delete" class="flex flex-col items-end gap-2">
-                <span class="text-[13px] text-faint">Signs {{ u.email }} out and deletes their account.</span>
+                <span class="text-[13px] text-faint">Takes {{ u.email }} out of this team. If it is their only team, it signs them out and deletes their account.</span>
                 <Btn small danger type="submit">Yes, remove</Btn>
               </Form>
             </Disclosure>
@@ -51,14 +51,22 @@ const ucfirst = (s) => s.charAt(0).toUpperCase() + s.slice(1);
     </DataTable>
     <Form v-if="can('members')" action="/account/invitations" method="post" class="flex flex-col gap-4 px-5 pt-4 pb-[22px] sm:px-7 sm:pt-[18px] sm:pb-6" reset-on-success #default="{ errors }">
       <FormRow>
-        <Field label="Invite by email" v-slot="{ id }"><input :id="id" name="email" type="email" placeholder="name@example.com" autocomplete="off" list="invite-suggestions" required>
-          <datalist id="invite-suggestions"><option v-for="s in people.suggestions" :key="s.email" :value="s.email">{{ s.name }}</option></datalist></Field>
+        <Field label="Invite by email" v-slot="{ id }"><input :id="id" name="email" type="email" placeholder="name@example.com" autocomplete="off" required></Field>
         <Field label="Role" v-slot="{ id }"><select :id="id" name="role"><option v-for="r in people.roles" :key="r" :value="r" :selected="r === 'developer'">{{ ucfirst(r) }}</option></select></Field>
         <Btn primary type="submit">Invite</Btn>
       </FormRow>
       <FormError :message="errors.email" />
       <FormError :message="errors.role" />
       <span class="text-[13px] text-faint">They get a link to choose their name and password. Viewer reads only, Developer deploys and edits, Manager also creates and deletes and manages people, Owner also has billing.</span>
+    </Form>
+    <Form v-if="can('members') && people.teammates.length" action="/account/users" method="post" class="flex flex-col gap-4 border-t border-line px-5 pt-4 pb-[22px] sm:px-7 sm:pt-[18px] sm:pb-6" #default="{ errors }">
+      <FormRow>
+        <Field label="Reuse a teammate" v-slot="{ id }"><select :id="id" name="user_id" required><option v-for="t in people.teammates" :key="t.id" :value="t.id">{{ t.name }} ({{ t.email }})</option></select></Field>
+        <Field label="Role" v-slot="{ id }"><select :id="id" name="role"><option v-for="r in people.roles" :key="r" :value="r" :selected="r === 'developer'">{{ ucfirst(r) }}</option></select></Field>
+        <Btn type="submit">Add</Btn>
+      </FormRow>
+      <FormError :message="errors.teammate" />
+      <span class="text-[13px] text-faint">People in another of your teams. They join this one straight away with the account they already have, and get an email saying so.</span>
     </Form>
   </Panel>
 </template>

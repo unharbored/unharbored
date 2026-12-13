@@ -7,8 +7,11 @@ namespace App\Http\Controllers;
 use App\Lib\Audit\Actor;
 use App\Lib\Auth\Org;
 use App\Lib\Auth\Projects;
+use App\Lib\Cloud\CredentialStore;
 use App\Lib\Cloud\DatabaseClusters;
 use App\Lib\Cloud\DatabaseServers;
+use App\Lib\Cloud\Exceptions\CloudException;
+use App\Lib\Cloud\VultrDatabases;
 use App\Lib\Operations\OperationRunner;
 use App\Lib\Operations\Present;
 use App\Lib\Providers\Catalog;
@@ -24,8 +27,8 @@ use Inertia\Response;
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 /**
- * Database clusters, shared by the whole team: DigitalOcean's managed ones, and on any other provider that gives us
- * servers, PostgreSQL or MySQL that Unharbored runs on a server of its own.
+ * Database clusters, shared by the whole team: DigitalOcean's managed ones, Vultr's brought in, and on any other
+ * provider that gives us servers, PostgreSQL or MySQL that Unharbored runs on a server of its own.
  */
 final class DatabasesController extends Controller
 {
@@ -134,25 +137,46 @@ final class DatabasesController extends Controller
         return Inertia::location("/operation?operation={$id}");
     }
 
-    /** The clusters in the connected DigitalOcean account that can be brought in. Asked when the person looks, not on every page. */
+    /** Where clusters can be brought in from: DigitalOcean and Vultr, when their key is connected. */
+    private const ADOPT_FROM = ['digitalocean' => 'DigitalOcean', VultrDatabases::PROVIDER => 'Vultr'];
+
+    /**
+     * The clusters in each connected account that can be brought in. Asked when the person looks, not on every page. One
+     * provider that cannot be asked does not hide the other's clusters.
+     */
     public function discover(): JsonResponse
     {
         Gate::authorize('infrastructure');
-        try {
-            return response()->json(['clusters' => app(DatabaseClusters::class)->discover(Org::id())]);
-        } catch (\Throwable $e) {
-            return response()->json(['message' => 'DigitalOcean could not be asked: '.$e->getMessage()], 422);
+        $credentials = app(CredentialStore::class);
+        $clusters = $problems = [];
+        foreach (self::ADOPT_FROM as $provider => $label) {
+            if (! $credentials->has(Org::id(), $provider)) {
+                continue;
+            }
+            try {
+                $found = $provider === 'digitalocean' ? app(DatabaseClusters::class)->discover(Org::id()) : app(VultrDatabases::class)->discover(Org::id());
+                array_push($clusters, ...array_map(fn ($c) => $c + ['provider' => $provider, 'providerLabel' => $label], $found));
+            } catch (\Throwable $e) {
+                $problems[] = "{$label} could not be asked: ".$e->getMessage();
+            }
         }
+        if ($clusters === [] && $problems !== []) {
+            return response()->json(['message' => implode(' ', $problems)], 422);
+        }
+
+        return response()->json(['clusters' => $clusters, 'problems' => $problems]);
     }
 
-    /** Brings one of them in. Nothing at DigitalOcean changes. */
+    /** Brings one of them in. Nothing at the provider changes. */
     public function adopt(Request $request): HttpResponse
     {
         Gate::authorize('infrastructure');
-        $data = $request->validate(['cluster' => ['required', 'string', 'max:64']]);
+        $data = $request->validate(['cluster' => ['required', 'string', 'max:64'], 'provider' => ['sometimes', 'in:'.implode(',', array_keys(self::ADOPT_FROM))]]);
         try {
-            app(DatabaseClusters::class)->adopt(Org::id(), $data['cluster']);
-        } catch (\InvalidArgumentException $e) {
+            ($data['provider'] ?? 'digitalocean') === VultrDatabases::PROVIDER
+                ? app(VultrDatabases::class)->adopt(Org::id(), $data['cluster'])
+                : app(DatabaseClusters::class)->adopt(Org::id(), $data['cluster']);
+        } catch (\InvalidArgumentException|CloudException $e) {
             throw ValidationException::withMessages(['adopt' => $e->getMessage()]);
         }
 

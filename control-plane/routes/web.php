@@ -31,6 +31,7 @@ Route::middleware(['auth', 'member'])->group(function () {
     Route::post('/account/organization', [AccountController::class, 'organization'])->name('account.organization');
     Route::post('/account/invitations', [AccountController::class, 'invite'])->name('account.invite');
     Route::delete('/account/invitations/{invitation}', [AccountController::class, 'revoke'])->name('account.revoke');
+    Route::post('/account/users', [AccountController::class, 'addTeammate'])->name('account.add');
     Route::post('/account/users/{user}/role', [AccountController::class, 'changeRole'])->name('account.role');
     Route::delete('/account/users/{user}', [AccountController::class, 'remove'])->name('account.remove');
     Route::post('/account/ssh-keys', [AccountController::class, 'addKey'])->name('account.keys.add');

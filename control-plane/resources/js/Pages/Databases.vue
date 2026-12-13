@@ -45,10 +45,11 @@ async function create() {
     }
 }
 
-// Clusters already in the DigitalOcean account that Unharbored did not make. Asked for when wanted.
+// Clusters already in the DigitalOcean or Vultr account that Unharbored did not make. Asked for when wanted.
 const found = ref(null);
 const looking = ref(false);
 const lookError = ref('');
+const lookProblems = ref([]);
 
 async function look() {
     looking.value = true;
@@ -57,11 +58,15 @@ async function look() {
     looking.value = false;
     if (!ok) { lookError.value = data?.message ?? 'Could not look.'; return; }
     found.value = data.clusters;
+    lookProblems.value = data.problems ?? [];
 }
 
 async function bringIn(c) {
-    if (await confirm({ title: 'Bring it in?', message: `${c.name} stays exactly as it is at DigitalOcean: nothing on it is changed. Unharbored can then give an application of yours its own database and user on it, and add that application's servers to its firewall. Destroying it here only forgets it.`, ok: 'Bring it in' })) {
-        router.post('/databases/adopt', { cluster: c.id }, { preserveScroll: true, onSuccess: () => look() });
+    const vultr = c.provider === 'vultr'
+        ? ' Vultr trusts every address while its Trusted Sources list is empty, so an application can only be attached once that list names what uses it now.'
+        : '';
+    if (await confirm({ title: 'Bring it in?', message: `${c.name} stays exactly as it is at ${c.providerLabel}: nothing on it is changed. Unharbored can then give an application of yours its own database and user on it, and add that application's servers to its firewall.${vultr} Destroying it here only forgets it.`, ok: 'Bring it in' })) {
+        router.post('/databases/adopt', { cluster: c.id, provider: c.provider }, { preserveScroll: true, onSuccess: () => look() });
     }
 }
 
@@ -85,7 +90,7 @@ async function archive(c) {
 
 async function destroy(c) {
     if (c.adopted) {
-        if (await confirm({ title: 'Forget it?', message: `Forget ${c.slug}? It and every database on it stay at DigitalOcean untouched; Unharbored just stops tracking it.`, ok: 'Forget' })) {
+        if (await confirm({ title: 'Forget it?', message: `Forget ${c.slug}? It and every database on it stay at ${props.choices[c.provider]?.label ?? c.provider} untouched; Unharbored just stops tracking it.`, ok: 'Forget' })) {
             router.delete(`/databases/${c.id}`);
         }
         return;
@@ -104,7 +109,7 @@ async function destroy(c) {
 
 <template>
   <Head title="Databases" />
-  <PageHead title="Databases" lede="Shared by the whole team, not filtered by project. Managed clusters at DigitalOcean, or PostgreSQL and MySQL on a server Unharbored runs at any other provider. Each attached site gets its own database and user, and the cluster admits only its servers." />
+  <PageHead title="Databases" lede="Shared by the whole team, not filtered by project. Managed clusters at DigitalOcean, managed clusters you already have at Vultr, or PostgreSQL and MySQL on a server Unharbored runs at any other provider. Each attached site gets its own database and user, and the cluster admits only its servers." />
   <FormError :message="$page.props.errors.destroy" />
   <FormError :message="$page.props.errors.adopt" />
   <FormError :message="$page.props.errors.archive" />
@@ -148,14 +153,15 @@ async function destroy(c) {
     </ul>
   </details>
 
-  <Panel v-if="choices.digitalocean" title="Bring in a cluster you already have" note="PostgreSQL and MySQL clusters in your DigitalOcean account that Unharbored did not make">
+  <Panel v-if="choices.digitalocean" title="Bring in a cluster you already have" note="PostgreSQL and MySQL clusters in your DigitalOcean or Vultr account that Unharbored did not make">
     <div class="flex flex-wrap items-center gap-3">
-      <Btn small :disabled="looking" @click="look">{{ found === null ? 'Look in my DigitalOcean account' : 'Look again' }}</Btn>
-      <span v-if="found !== null && found.length === 0" class="text-[13px] text-faint">No other PostgreSQL or MySQL clusters are online in the account.</span>
+      <Btn small :disabled="looking" @click="look">{{ found === null ? 'Look in my accounts' : 'Look again' }}</Btn>
+      <span v-if="found !== null && found.length === 0" class="text-[13px] text-faint">No other PostgreSQL or MySQL clusters are online in your connected accounts.</span>
     </div>
     <FormError :message="lookError" />
-    <div v-for="c in found ?? []" :key="c.id" class="flex flex-wrap items-center justify-between gap-3">
-      <span><b>{{ c.name }}</b> <span class="text-muted">· {{ c.engine === 'pg' ? 'PostgreSQL' : 'MySQL' }}<template v-if="c.version"> {{ c.version }}</template> · {{ c.region }}<template v-if="c.nodes > 1"> · {{ c.nodes }} nodes</template></span></span>
+    <FormError v-for="p in lookProblems" :key="p" :message="p" />
+    <div v-for="c in found ?? []" :key="`${c.provider}-${c.id}`" class="flex flex-wrap items-center justify-between gap-3">
+      <span><b>{{ c.name }}</b> <span class="text-muted">· {{ c.providerLabel }} · {{ c.engine === 'pg' ? 'PostgreSQL' : 'MySQL' }}<template v-if="c.version"> {{ c.version }}</template> · {{ c.region }}<template v-if="c.nodes > 1"> · {{ c.nodes }} nodes</template></span></span>
       <Btn small primary @click="bringIn(c)">Bring it in</Btn>
     </div>
     <span class="text-[13px] text-faint">Nothing on the cluster changes when it is brought in. Applications you attach get a database and user of their own, and a name that already exists on the cluster is refused rather than touched. Valkey clusters are not offered: they have one password for everyone.</span>
